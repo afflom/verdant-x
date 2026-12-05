@@ -283,6 +283,21 @@ function payloadMatchesRef(
   return true;
 }
 
+/**
+ * Lets the in-app self-test answer the Delegated Routing requests of its own loopback mailboxes.
+ * An override returns a Response for names it owns and null for everything else, which then goes to
+ * the network unchanged, so real profiles are never affected while it is installed.
+ */
+type RouterFetchOverride = (url: string, init?: RequestInit) => Promise<Response | null>;
+let routerFetchOverride: RouterFetchOverride | null = null;
+export function setRouterFetchOverride(fn: RouterFetchOverride | null): void {
+  routerFetchOverride = fn;
+}
+async function routerFetch(url: string, init?: RequestInit): Promise<Response> {
+  const hit = routerFetchOverride ? await routerFetchOverride(url, init) : null;
+  return hit ?? fetch(url, init);
+}
+
 async function fetchIpnsRecordFromRouter(
   router: IpnsRouterConfig,
   encodedName: string,
@@ -292,7 +307,7 @@ async function fetchIpnsRecordFromRouter(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(router.buildGetUrl(encodedName), {
+    const res = await routerFetch(router.buildGetUrl(encodedName), {
       method: 'GET',
       headers: { Accept: 'application/vnd.ipfs.ipns-record' },
       signal: controller.signal,
@@ -469,7 +484,7 @@ export async function publishIpnsRecordDirect(
   const encoded = encodeURIComponent(ipnsName);
   const body = new Uint8Array(signedRecordBytes.byteLength);
   body.set(signedRecordBytes);
-  const res = await fetch(putRouter.buildPutUrl(encoded), {
+  const res = await routerFetch(putRouter.buildPutUrl(encoded), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
     body,

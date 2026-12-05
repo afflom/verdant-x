@@ -29,6 +29,7 @@
   },
   "exclude": [
     "dist",
-    "test"
+    "test",
+    "scripts"
   ]
 }
