@@ -307,7 +307,10 @@ async function fetchIpnsRecordFromRouter(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await routerFetch(router.buildGetUrl(encodedName), {
+    // The public router's CDN serves a record from cache for a long while after a newer sequence is
+    // accepted, so a mailbox update would never be seen; a per-request query value bypasses that cache.
+    const getUrl = `${router.buildGetUrl(encodedName)}?cb=${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const res = await routerFetch(getUrl, {
       method: 'GET',
       headers: { Accept: 'application/vnd.ipfs.ipns-record' },
       signal: controller.signal,

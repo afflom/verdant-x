@@ -29,7 +29,7 @@ const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')
 const sha256Hex = async (s: string) =>
   hex(new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(s))));
 
-const ROUTER_GET = /^https:\/\/delegated-ipfs\.dev\/routing\/v1\/ipns\/(.+)$/;
+const ROUTER_GET = /^https:\/\/delegated-ipfs\.dev\/routing\/v1\/ipns\/([^?]+)(?:\?.*)?$/;
 
 export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Promise<SelfTestReport> {
   const checks: SelfTestCheck[] = [];
