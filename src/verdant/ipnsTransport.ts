@@ -257,33 +257,6 @@ export function decodeIpnsRecordPayload(rawRecord: Uint8Array | null): Uint8Arra
 }
 
 const HEAD_FRESHNESS_GRACE_MS = 650;
-let preferSameOriginIpnsProxy = false;
-let directCorsFailureStreak = 0;
-
-async function fetchIpnsRecordFromSameOriginProxy(
-  encodedName: string,
-  isHead: boolean,
-  timeoutMs: number,
-): Promise<Uint8Array | null> {
-  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`/api/verdant/ipns/${encodedName}?head=${isHead ? '1' : '0'}`, {
-      method: 'GET',
-      headers: { Accept: 'application/vnd.ipfs.ipns-record' },
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    return decodeIpnsRecordPayload(bytes) ? bytes : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function fetchIpnsRecordFromRouter(
   router: IpnsRouterConfig,
   encodedName: string,
@@ -304,7 +277,6 @@ async function fetchIpnsRecordFromRouter(
       throw new Error('Malformed IPNS inline payload');
     }
     recordRouterOutcome(router.id, true, performance.now() - start);
-    directCorsFailureStreak = 0;
     return bytes;
   } catch (err) {
     recordRouterOutcome(router.id, false, performance.now() - start);
@@ -395,23 +367,9 @@ export async function fetchIpnsRawRecord(
   if (!isHead) {
     const flight = (async () => {
       try {
-        let record: Uint8Array | null = null;
-        if (preferSameOriginIpnsProxy) {
-          record = await fetchIpnsRecordFromSameOriginProxy(encoded, false, timeoutMs);
-        }
-        if (!record) {
-          try {
-            record = await Promise.any(
-              routers.map((r) => fetchIpnsRecordFromRouter(r, encoded, timeoutMs)),
-            );
-          } catch {
-            record = await fetchIpnsRecordFromSameOriginProxy(encoded, false, timeoutMs);
-            if (record) {
-              directCorsFailureStreak += 1;
-              if (directCorsFailureStreak >= 2) preferSameOriginIpnsProxy = true;
-            }
-          }
-        }
+        const record: Uint8Array | null = await Promise.any(
+          routers.map((r) => fetchIpnsRecordFromRouter(r, encoded, timeoutMs)),
+        ).catch(() => null);
         if (record) {
           await store.putIpnsPart(ipnsName, record);
           return { bytes: record, cacheHit: false };
@@ -427,31 +385,10 @@ export async function fetchIpnsRawRecord(
     return flight;
   }
 
-  // Mutable mailbox head: fast-race routers with a short freshness grace window,
-  // falling back cleanly to the same-origin IPNS proxy when browser CORS blocks direct routers.
-  if (preferSameOriginIpnsProxy) {
-    const proxied = await fetchIpnsRecordFromSameOriginProxy(encoded, true, timeoutMs);
-    if (proxied) {
-      return { bytes: proxied, cacheHit: false };
-    }
-    preferSameOriginIpnsProxy = false;
-  }
-
+  // Mutable mailbox head: race the public Delegated Routing V1 routers (CORS-enabled) with a
+  // short freshness grace window and take the newest record.
   const directRecord = await raceDirectRoutersForHead(routers, encoded, timeoutMs);
-  if (directRecord) {
-    return { bytes: directRecord, cacheHit: false };
-  }
-
-  const proxiedFallback = await fetchIpnsRecordFromSameOriginProxy(encoded, true, timeoutMs);
-  if (proxiedFallback) {
-    directCorsFailureStreak += 1;
-    if (directCorsFailureStreak >= 2) {
-      preferSameOriginIpnsProxy = true;
-    }
-    return { bytes: proxiedFallback, cacheHit: false };
-  }
-
-  return { bytes: null, cacheHit: false };
+  return { bytes: directRecord, cacheHit: false };
 }
 
 export async function resolveIpnsParts(
@@ -509,31 +446,11 @@ export async function publishIpnsRecordDirect(
   return { ok: res.ok, status: res.status };
 }
 
-/**
- * Publishes an already-signed IPNS V2 record via the stateless same-origin proxy first
- * (avoiding browser CORS failures on PUT) and falls back to direct router CORS PUT.
- */
+/** Publishes a signed IPNS V2 record straight to the public Delegated Routing V1 router (CORS PUT). */
 export async function publishIpnsRecordReliable(
   ipnsName: string,
   signedRecordBytes: Uint8Array,
 ): Promise<{ ok: boolean; status: number }> {
-  if (typeof window !== 'undefined' && typeof fetch === 'function') {
-    const encoded = encodeURIComponent(ipnsName);
-    const body = new Uint8Array(signedRecordBytes.byteLength);
-    body.set(signedRecordBytes);
-    try {
-      const res = await fetch(`/api/verdant/ipns/${encoded}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
-        body,
-      });
-      if (res.ok) {
-        return { ok: true, status: res.status };
-      }
-    } catch {
-      // Fall back to direct router PUT below
-    }
-  }
   try {
     return await publishIpnsRecordDirect(ipnsName, signedRecordBytes);
   } catch {

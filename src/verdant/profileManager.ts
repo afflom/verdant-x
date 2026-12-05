@@ -7,6 +7,7 @@
  * keys, IndexedDB database, peers, Spaces, Threads, witnesses, and Verdant Studio context pool.
  */
 
+import { checkUpstreamModelDrift } from './modelDrift';
 import type {
   HelperProfileSnapshot,
   ModelDriftReport,
@@ -178,26 +179,7 @@ export class ProfileSandboxManager {
     this.modelDrift = { ...this.modelDrift, checking: true };
     this.invalidateAndEmit();
     try {
-      const res = await fetch('/api/verdant/model-drift', {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as Partial<ModelDriftReport>;
-      if (Array.isArray(data.entries)) {
-        this.modelDrift = {
-          checkedAt: typeof data.checkedAt === 'string' ? data.checkedAt : new Date().toISOString(),
-          checking: false,
-          overallStatus: data.overallStatus ?? 'in-sync',
-          inSyncCount: Number(data.inSyncCount ?? 0),
-          driftedCount: Number(data.driftedCount ?? 0),
-          unreachableCount: Number(data.unreachableCount ?? 0),
-          entries: data.entries,
-          errorMessage: data.errorMessage ?? null,
-        };
-      } else {
-        this.modelDrift = { ...this.modelDrift, checking: false };
-      }
+      this.modelDrift = await checkUpstreamModelDrift();
     } catch (err) {
       this.modelDrift = {
         ...this.modelDrift,
