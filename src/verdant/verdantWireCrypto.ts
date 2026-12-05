@@ -519,7 +519,9 @@ export function generateLocalVerdantKeyBundle(label = 'verdant-helper'): Verdant
   const hpkePub = x25519.getPublicKey(hpkePriv);
   const p256Priv = p256.utils.randomSecretKey();
   const ipnsMailbox = ed25519PublicKeyToIpnsName(edPub);
-  const fp = bytesToHex(sha256(edPub)).slice(0, 8);
+  const publicKeyJwk = p256PublicKeyToJwk(p256Priv);
+  // Prism ID binds the P-256 signing key: first 8 hex of SHA-256 over {"x":…,"y":…} (VerdantUI T1).
+  const fp = bytesToHex(sha256(textEncoder.encode(JSON.stringify({ x: publicKeyJwk.x, y: publicKeyJwk.y })))).slice(0, 8);
   return {
     prismId: `prism:${label}-${fp}`,
     label,
@@ -529,7 +531,7 @@ export function generateLocalVerdantKeyBundle(label = 'verdant-helper'): Verdant
     hpkePrivateKey: hpkePriv,
     hpkePublicKeyB64: bytesToBase64Url(hpkePub),
     p256PrivateKey: p256Priv,
-    publicKeyJwk: p256PublicKeyToJwk(p256Priv),
+    publicKeyJwk,
   };
 }
 

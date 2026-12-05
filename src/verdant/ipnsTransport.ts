@@ -17,7 +17,10 @@ import {
   RUNTIME_LIMITS,
   type IpnsRouterConfig,
 } from './runtimeConfig';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { verdantStore, type VerdantClientStore } from './verdantStore';
+import { verifyEnvelope2Authentic, verifyIpnsV2Record } from './wireVerify';
 
 const BASE32_ALPHA = 'abcdefghijklmnopqrstuvwxyz234567';
 const BASE32_LOOKUP = new Int8Array(128).fill(-1);
@@ -38,12 +41,16 @@ export interface DecodedVerdantEnvelope {
   digest: string;
   senderPrismId?: string;
   destinationKeyId?: string;
+  /** P-256 key that signed this envelope, set only after the signature verified. */
+  signerKey?: { x?: string; y?: string };
   payload?: {
     seq?: number;
     relayPayload?: Record<string, unknown>;
     relayPayloadRef?: {
       parts?: IpnsPartRef[];
       totalBytes?: number;
+      bytes?: number;
+      sha256?: string;
     };
     prev?: {
       seq?: number;
@@ -257,6 +264,25 @@ export function decodeIpnsRecordPayload(rawRecord: Uint8Array | null): Uint8Arra
 }
 
 const HEAD_FRESHNESS_GRACE_MS = 650;
+function inlineIpfsValue(bytes: Uint8Array): string | null {
+  let latin1 = '';
+  for (let i = 0; i < bytes.length; i += 8192) {
+    latin1 += String.fromCharCode(...bytes.subarray(i, Math.min(i + 8192, bytes.length)));
+  }
+  return latin1.match(/\/ipfs\/b[a-z2-7]+/)?.[0] ?? null;
+}
+
+/** The signed envelope names its chunked payload by size and SHA-256; refuse bytes that differ. */
+function payloadMatchesRef(
+  payload: Uint8Array,
+  ref: { sha256?: string; bytes?: number; totalBytes?: number },
+): boolean {
+  const size = ref.bytes ?? ref.totalBytes;
+  if (typeof size === 'number' && size !== payload.length) return false;
+  if (typeof ref.sha256 === 'string' && ref.sha256 !== bytesToHex(sha256(payload))) return false;
+  return true;
+}
+
 async function fetchIpnsRecordFromRouter(
   router: IpnsRouterConfig,
   encodedName: string,
@@ -273,8 +299,13 @@ async function fetchIpnsRecordFromRouter(
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const bytes = new Uint8Array(await res.arrayBuffer());
-    if (!decodeIpnsRecordPayload(bytes)) {
+    const inline = inlineIpfsValue(bytes);
+    if (!inline || !decodeIpnsRecordPayload(bytes)) {
       throw new Error('Malformed IPNS inline payload');
+    }
+    const authentic = verifyIpnsV2Record(decodeURIComponent(encodedName), bytes, inline);
+    if (!authentic.ok) {
+      throw new Error(`Rejected IPNS record: ${authentic.reason}`);
     }
     recordRouterOutcome(router.id, true, performance.now() - start);
     return bytes;
@@ -463,6 +494,8 @@ export async function pollPeerMailboxDirect(
     prismId: string;
     label: string;
     ipnsMailbox: string;
+    /** P-256 key this peer is pinned to (the owner, from the signed invite), when known. */
+    pinnedKey?: { x?: string; y?: string };
   },
   store: VerdantClientStore = verdantStore,
 ): Promise<PeerMailboxPollResult> {
@@ -512,7 +545,28 @@ export async function pollPeerMailboxDirect(
               ? rawEnv.payload.prev.seq + 1
               : 1;
 
+    const authentic = verifyEnvelope2Authentic(rawEnv, {
+      expectedSender: peer.prismId,
+      pinnedKey: peer.pinnedKey,
+    });
+    if (!authentic.ok) {
+      return {
+        peerPrismId: peer.prismId,
+        peerLabel: peer.label,
+        ipnsMailbox: peer.ipnsMailbox,
+        ok: false,
+        durationMs: Math.round(performance.now() - start),
+        envelope: null,
+        relayPayload: null,
+        partsResolved: 0,
+        cacheHits,
+        cacheMisses,
+        error: `Rejected envelope: ${authentic.reason}`,
+      };
+    }
+
     const envelope: DecodedVerdantEnvelope = {
+      signerKey: authentic.signerKey,
       envelopeId: rawEnv.envelopeId ?? rawEnv.id ?? 'env-unknown',
       sequence: inferredSeq,
       issuedAt: rawEnv.issuedAt ?? new Date().toISOString(),
@@ -531,7 +585,7 @@ export async function pollPeerMailboxDirect(
         const res = await resolveIpnsParts(parts, store);
         cacheHits += res.cacheHits;
         cacheMisses += res.cacheMisses;
-        if (res.payload) {
+        if (res.payload && payloadMatchesRef(res.payload, envelope.payload!.relayPayloadRef!)) {
           partsResolved = parts.length;
           try {
             relayPayload = JSON.parse(textDecoder.decode(res.payload)) as Record<string, unknown>;
@@ -576,7 +630,7 @@ export async function pollPeerMailboxDirect(
  * Prevents saturating browser HTTP/2 connection limits as the Verdant peer mesh grows.
  */
 export async function pollPeersWithConcurrency(
-  peers: Array<{ prismId: string; label: string; ipnsMailbox: string }>,
+  peers: Array<{ prismId: string; label: string; ipnsMailbox: string; pinnedKey?: { x?: string; y?: string } }>,
   concurrencyLimit: number = RUNTIME_LIMITS.maxConcurrentPeerPolls,
   store: VerdantClientStore = verdantStore,
 ): Promise<PeerMailboxPollResult[]> {
@@ -653,10 +707,16 @@ export async function resolvePrevEnvelopes(
         destinationKeyId?: string;
         payload?: DecodedVerdantEnvelope['payload'];
       };
+      const prevAuth = verifyEnvelope2Authentic(rawEnv, {
+        expectedSender: headResult.peerPrismId,
+        pinnedKey: headResult.envelope?.signerKey,
+      });
+      if (!prevAuth.ok) break;
       const envId = rawEnv.envelopeId ?? rawEnv.id ?? prev.id ?? 'env-prev';
       if (seenEnvelopeIds.has(envId)) break;
 
       const env: DecodedVerdantEnvelope = {
+        signerKey: prevAuth.signerKey,
         envelopeId: envId,
         sequence:
           typeof rawEnv.sequence === 'number'
@@ -682,7 +742,7 @@ export async function resolvePrevEnvelopes(
           const payloadRes = await resolveIpnsParts(parts, store);
           cacheHits += payloadRes.cacheHits;
           cacheMisses += payloadRes.cacheMisses;
-          if (payloadRes.payload) {
+          if (payloadRes.payload && payloadMatchesRef(payloadRes.payload, env.payload.relayPayloadRef!)) {
             partsResolved += parts.length;
             try {
               relayPayload = JSON.parse(textDecoder.decode(payloadRes.payload)) as Record<string, unknown>;

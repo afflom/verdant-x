@@ -12,6 +12,7 @@
  * Zero shared mutable runtime state across profiles.
  */
 
+import { prismIdBindsP256Key, sameP256Key } from './wireVerify';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type {
   CognitiveTraceRecord,
@@ -712,13 +713,20 @@ export class SandboxedProfileRuntime {
       }
 
       const ownerPeer = this.peersById.get(this.invite.ownerPrismId);
-      const pollTargets: Array<{ prismId: string; label: string; ipnsMailbox: string }> = [];
+      const pollTargets: Array<{
+        prismId: string;
+        label: string;
+        ipnsMailbox: string;
+        pinnedKey?: { x?: string; y?: string };
+      }> = [];
 
       if (ownerPeer) {
         pollTargets.push({
           prismId: ownerPeer.prismId,
           label: ownerPeer.label,
           ipnsMailbox: ownerPeer.ipnsMailbox,
+          // The owner is pinned to the P-256 key in the signed invite, never to a key it announces.
+          pinnedKey: this.invite.ownerPublicKeyJwk,
         });
       }
 
@@ -824,7 +832,7 @@ export class SandboxedProfileRuntime {
         ? (payload.profile as Record<string, unknown>)
         : null;
     if (profileObj) {
-      this.upsertPeerFromRecord(profileObj);
+      this.upsertPeerFromRecord(profileObj, params.peerPrismId);
       mutated = true;
     }
 
@@ -836,6 +844,18 @@ export class SandboxedProfileRuntime {
 
     if (isEncryptedChat) {
       if (this.approvalStatus === 'revoked') {
+        return mutated;
+      }
+      const sealedMeta =
+        payload.sealedChat && typeof payload.sealedChat === 'object'
+          ? (payload.sealedChat as Record<string, unknown>)
+          : payload;
+      if (typeof sealedMeta.senderPrismId === 'string' && sealedMeta.senderPrismId !== params.peerPrismId) {
+        this.addLog(
+          'warn',
+          'webcrypto',
+          `Dropped sealed chat claiming sender ${sealedMeta.senderPrismId} inside ${params.peerPrismId}'s envelope`,
+        );
         return mutated;
       }
       const decrypted = openVerdantEncryptedChat({
@@ -861,9 +881,20 @@ export class SandboxedProfileRuntime {
     return mutated;
   }
 
-  private upsertPeerFromRecord(rec: Record<string, unknown>): void {
+  /**
+   * Adds or updates a peer from a record learned off the network. Who said it matters: a peer may
+   * announce only itself, and only the pinned owner may introduce or change anyone else. Nobody
+   * but the owner's own envelope may touch the owner's entry (its mailbox is pinned by the invite).
+   */
+  private upsertPeerFromRecord(rec: Record<string, unknown>, sourcePrismId: string): void {
     const prismId = typeof rec.prismId === 'string' ? rec.prismId.trim() : '';
     if (!prismId || prismId === this.keys.prismId) return;
+    const sourceIsOwner = sourcePrismId === this.invite.ownerPrismId;
+    if (prismId === this.invite.ownerPrismId) return;
+    if (sourcePrismId !== prismId && !sourceIsOwner) {
+      this.addLog('warn', 'webcrypto', `Ignored peer record for ${prismId} from ${sourcePrismId}`, 'only a peer or the owner may introduce a peer');
+      return;
+    }
     const prev = this.peersById.get(prismId);
     const label =
       typeof rec.label === 'string' && rec.label.trim()
@@ -1033,7 +1064,7 @@ export class SandboxedProfileRuntime {
     if (innerControl.mutated) mutated = true;
 
     if (decrypted.profile && typeof decrypted.profile === 'object') {
-      this.upsertPeerFromRecord(decrypted.profile as Record<string, unknown>);
+      this.upsertPeerFromRecord(decrypted.profile as Record<string, unknown>, fallbackPeerPrismId);
       mutated = true;
     }
 
@@ -1073,7 +1104,7 @@ export class SandboxedProfileRuntime {
           : [];
         for (const p of rawParticipants) {
           if (p && typeof p === 'object') {
-            this.upsertPeerFromRecord(p);
+            this.upsertPeerFromRecord(p, fallbackPeerPrismId);
             if (typeof p.prismId === 'string' && p.prismId) {
               participantIds.add(p.prismId);
             }
@@ -1134,16 +1165,26 @@ export class SandboxedProfileRuntime {
           : null;
 
     if (evObj && typeof evObj.id === 'string' && typeof evObj.body === 'string') {
-      // Cryptographically verify signed `verdant/thread-event/1` records when signature fields are present
-      if (typeof evObj.signatureHex === 'string' && evObj.publicKeyJwk) {
-        if (!verifyVerdantThreadEventSignature(evObj)) {
-          this.addLog(
-            'warn',
-            'webcrypto',
-            `Rejected thread event ${evObj.id} with invalid ECDSA P-256 signature`,
-          );
-          return mutated;
-        }
+      // A thread event is accepted only if signed, bound to its author's Prism ID (or the pinned owner
+      // key), and authored by the peer whose authenticated envelope carried it. Sealing alone proves
+      // nothing: anyone who knows this helper's public HPKE key can seal to it.
+      const evJwk = evObj.publicKeyJwk as { x?: string; y?: string } | undefined;
+      const evSender = typeof evObj.senderPrismId === 'string' ? evObj.senderPrismId : '';
+      const evAuthentic =
+        typeof evObj.signatureHex === 'string' &&
+        Boolean(evJwk) &&
+        verifyVerdantThreadEventSignature(evObj) &&
+        evSender === fallbackPeerPrismId &&
+        (evSender === this.invite.ownerPrismId
+          ? sameP256Key(evJwk, this.invite.ownerPublicKeyJwk)
+          : prismIdBindsP256Key(evSender, evJwk));
+      if (!evAuthentic) {
+        this.addLog(
+          'warn',
+          'webcrypto',
+          `Rejected thread event ${evObj.id} from ${evSender || 'unknown'}: unsigned, mis-signed or not authored by its sender`,
+        );
+        return mutated;
       }
 
       const evThreadId = (typeof evObj.threadId === 'string' && evObj.threadId) || threadId || 'thr-direct';

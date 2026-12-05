@@ -70,11 +70,6 @@ export const IPNS_ROUTERS: readonly IpnsRouterConfig[] = [
     buildGetUrl: (encodedName) => `https://delegated-ipfs.dev/routing/v1/ipns/${encodedName}`,
     buildPutUrl: (encodedName) => `https://delegated-ipfs.dev/routing/v1/ipns/${encodedName}`,
   },
-  {
-    id: 'r4labs',
-    label: 'ipfs.r4labs.org',
-    buildGetUrl: (encodedName) => `https://ipfs.r4labs.org/ipns/${encodedName}?format=ipns-record`,
-  },
 ];
 
 /**
