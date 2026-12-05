@@ -460,6 +460,13 @@ export class SandboxedProfileRuntime {
       onChange: options.onChange,
     });
 
+    if (runtime.approvalStatus === 'provisioning') {
+      // The page closed before the join request reached the router, and the one-time drop key is not
+      // stored. Say so instead of waiting forever; entering the same link again replaces this profile.
+      runtime.approvalStatus = 'join-failed';
+      runtime.approvalNote =
+        'The join request was never delivered (the page closed or the router did not answer). Enter the join link again to retry.';
+    }
     runtime.ipnsHeadSeq = saved.ipnsHeadSeq ?? 0;
     runtime.publishedCount = saved.publishedCount ?? 0;
     runtime.decryptedCount = saved.decryptedCount ?? 0;
@@ -532,6 +539,20 @@ export class SandboxedProfileRuntime {
     }
 
     return runtime;
+  }
+
+  /** True when the join request never reached the router and cannot be retried without the link. */
+  needsRejoin(): boolean {
+    return this.approvalStatus === 'join-failed' && !this.pendingJoinDropRecordB64;
+  }
+
+  /** Stops this profile and deletes its sandbox database. */
+  async destroySandbox(): Promise<void> {
+    this.dispose();
+    await new Promise<void>((resolve) => {
+      const req = indexedDB.deleteDatabase(`verdant-helper-sandbox-${this.profileId}`);
+      req.onsuccess = req.onerror = req.onblocked = () => resolve();
+    });
   }
 
   setChangeListener(listener?: () => void): void {

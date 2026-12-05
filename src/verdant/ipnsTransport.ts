@@ -476,6 +476,8 @@ export async function resolveIpnsParts(
  * Direct browser CORS PUT to a write-capable IPNS router for publishing signed IPNS records
  * without any local Kubo daemon or Node proxy.
  */
+const PUT_TIMEOUT_MS = 10_000;
+
 export async function publishIpnsRecordDirect(
   ipnsName: string,
   signedRecordBytes: Uint8Array,
@@ -487,12 +489,19 @@ export async function publishIpnsRecordDirect(
   const encoded = encodeURIComponent(ipnsName);
   const body = new Uint8Array(signedRecordBytes.byteLength);
   body.set(signedRecordBytes);
-  const res = await routerFetch(putRouter.buildPutUrl(encoded), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
-    body,
-  });
-  return { ok: res.ok, status: res.status };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PUT_TIMEOUT_MS);
+  try {
+    const res = await routerFetch(putRouter.buildPutUrl(encoded), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
+      body,
+      signal: controller.signal,
+    });
+    return { ok: res.ok, status: res.status };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Publishes a signed IPNS V2 record straight to the public Delegated Routing V1 router (CORS PUT). */
@@ -500,11 +509,17 @@ export async function publishIpnsRecordReliable(
   ipnsName: string,
   signedRecordBytes: Uint8Array,
 ): Promise<{ ok: boolean; status: number }> {
-  try {
-    return await publishIpnsRecordDirect(ipnsName, signedRecordBytes);
-  } catch {
-    return { ok: false, status: 503 };
+  let last = { ok: false, status: 503 };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      last = await publishIpnsRecordDirect(ipnsName, signedRecordBytes);
+      // A record the router accepted, or refused outright (4xx), will not change on retry.
+      if (last.ok || (last.status >= 400 && last.status < 500)) return last;
+    } catch {
+      last = { ok: false, status: 503 };
+    }
   }
+  return last;
 }
 
 export async function pollPeerMailboxDirect(

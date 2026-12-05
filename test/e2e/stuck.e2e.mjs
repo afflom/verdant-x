@@ -1,0 +1,67 @@
+/**
+ * A router that never answers must not leave the helper on "provisioning". The join ends as a visible
+ * failure, survives a reload as one, and entering the same link again replaces it and delivers.
+ * Runs against the test-mode build (npm run test:e2e builds it).
+ */
+import { chromium } from 'playwright';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as O from '../../src/verdant/selfTest/verdantui-oracle.mjs';
+
+const DIST = fileURLToPath(new URL('../../dist-test', import.meta.url));
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
+const server = createServer(async (req, res) => {
+  const path = decodeURIComponent(req.url.split('?')[0]).replace(/^\/verdant-x/, '');
+  try {
+    const file = !extname(path) || path.endsWith('/') ? 'index.html' : path;
+    res.setHeader('content-type', types[extname(file)] ?? 'application/octet-stream');
+    res.end(await readFile(join(DIST, file)));
+  } catch { res.statusCode = 404; res.end(); }
+});
+await new Promise((r) => server.listen(0, r));
+const url = `http://localhost:${server.address().port}/verdant-x/`;
+
+const te = new TextEncoder();
+const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+const privJ = await crypto.subtle.exportKey('jwk', kp.privateKey), pubJ = await crypto.subtle.exportKey('jwk', kp.publicKey);
+const fp = Buffer.from(await crypto.subtle.digest('SHA-256', te.encode(JSON.stringify({ x: pubJ.x, y: pubJ.y })))).toString('hex').slice(0, 8);
+const ownerId = { prismId: `prism:owner-stuck-${fp}`, privateKeyJwk: privJ, publicKeyJwk: { kty: 'EC', crv: 'P-256', x: pubJ.x, y: pubJ.y } };
+const mbx = await O.createEd25519IpnsKeypair();
+const h = await O.PushEngine.x25519Generate();
+const inv = await O.createHelperInviteLink({ ownerIdentity: ownerId, ownerIpnsMailbox: mbx.ipnsName, ownerHpkePublicKey: O.PushEngine.b64u(h.pk), label: 'stuck-check', scopes: ['chat'], releaseSourceUrl: 'https://example.invalid/mcp', baseUrl: 'https://afflom.github.io/VerdantUI/' });
+
+let hang = true;
+const cors = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET,PUT,OPTIONS', 'access-control-allow-headers': '*' };
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE_PATH || undefined });
+const ctx = await browser.newContext();
+await ctx.route('**/*', (route) => {
+  const u = route.request().url();
+  if (u.startsWith(`http://localhost:`)) return route.continue();
+  if (!u.startsWith('https://delegated-ipfs.dev/')) return route.abort();
+  if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+  if (hang) return; // never answers
+  return route.fulfill({ status: route.request().method() === 'GET' ? 404 : 200, headers: cors, body: 'x' });
+});
+const page = await ctx.newPage();
+const body = async () => (await page.innerText('body')).replace(/\s+/g, ' ');
+const failures = [];
+const check = (n, ok) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}`); if (!ok) failures.push(n); };
+const until = async (fn, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 1000)); } return false; };
+try {
+  await page.goto(url);
+  await page.fill('#verdant-helper-join-token', inv.url);
+  await page.click('button[type=submit]');
+  check('join with an unresponsive router ends as a visible failure', await until(async () => /join-failed|failed|never delivered|HTTP 503/i.test(await body()), 120000));
+  check('button is usable again', await until(async () => (await page.textContent('button[type=submit]')).includes('Join Helper'), 5000));
+  hang = false;
+  await page.reload();
+  check('failed profile survives reload as a failure, not "provisioning"', await until(async () => /1 Sandboxed Profile/i.test(await body()), 20000) && !/Provisioning…/.test(await body()));
+  await page.fill('#verdant-helper-join-token', inv.url);
+  await page.click('button[type=submit]');
+  check('same link again replaces it and delivers', await until(async () => /Pending Approval|Awaiting Human Approval/i.test(await body()) && /1 Sandboxed Profile/i.test(await body()), 60000));
+} catch (e) { check(`ran to completion: ${e}`, false); }
+await browser.close(); server.close();
+if (failures.length) { console.error(failures.join('; ')); process.exit(1); }
+console.log('All stuck-join checks passed.');

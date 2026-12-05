@@ -189,6 +189,13 @@ export class ProfileSandboxManager {
 
     const inviteId = parsed.payload.card.inviteId;
     for (const existing of this.profiles.values()) {
+      if (existing.invite.inviteId === inviteId && existing.needsRejoin()) {
+        // An earlier attempt with this link never delivered its join request: replace it.
+        await existing.destroySandbox();
+        this.profiles.delete(existing.profileId);
+        await this.registry.saveProfileIds([...this.profiles.keys()]);
+        continue;
+      }
       if (existing.invite.inviteId === inviteId) {
         return {
           ok: false,
