@@ -7,7 +7,6 @@
  * keys, IndexedDB database, peers, Spaces, Threads, witnesses, and Verdant Studio context pool.
  */
 
-import { checkUpstreamModelDrift } from './modelDrift';
 import type {
   HelperProfileSnapshot,
   ModelDriftReport,
@@ -49,7 +48,9 @@ function buildUncheckedDriftReport(): ModelDriftReport {
       upstreamBytes: null,
       status: 'unchecked',
     })),
-    errorMessage: null,
+    // GitHub is a mirror, never a source: the pins are held but not compared until a Verdant-hosted
+    // source of these registers is reachable from a browser.
+    errorMessage: 'Pins held, not compared: no Verdant-hosted source for these registers is reachable from a browser yet.',
   };
 }
 
@@ -170,26 +171,6 @@ export class ProfileSandboxManager {
     }
     this.invalidateAndEmit();
 
-    // 3. Background upstream 12-register model drift check (read-only)
-    void this.checkUpstreamModelDrift();
-  }
-
-  private async checkUpstreamModelDrift(): Promise<void> {
-    if (typeof window === 'undefined' || typeof fetch !== 'function') return;
-    this.modelDrift = { ...this.modelDrift, checking: true };
-    this.invalidateAndEmit();
-    try {
-      this.modelDrift = await checkUpstreamModelDrift();
-    } catch (err) {
-      this.modelDrift = {
-        ...this.modelDrift,
-        checking: false,
-        checkedAt: new Date().toISOString(),
-        overallStatus: 'error',
-        errorMessage: err instanceof Error ? err.message : 'Drift check failed',
-      };
-    }
-    this.invalidateAndEmit();
   }
 
   /**
