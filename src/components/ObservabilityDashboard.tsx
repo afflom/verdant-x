@@ -1,4 +1,5 @@
-import { lazy, Suspense, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { getRouterActivity, subscribeRouterActivity } from '../verdant/ipnsTransport';
 import type {
   HelperApprovalStatus,
   HelperProfileSnapshot,
@@ -8,6 +9,23 @@ import type { ProvisionJoinResult } from '../verdant/profileManager';
 
 /** Pre-production only: the join self-test panel is built in `--mode test` and absent from releases. */
 const SelfTestPanel = import.meta.env.MODE === 'test' ? lazy(() => import('../verdant/selfTest/SelfTestPanel')) : null;
+
+/** The last router requests and what came back, so a stalled join says where it stalled. */
+function RouterActivity() {
+  const entries = useSyncExternalStore(subscribeRouterActivity, getRouterActivity);
+  const recent = entries.filter((e) => e.method !== 'GET' || !e.outcome.startsWith('HTTP 404')).slice(-6).reverse();
+  if (recent.length === 0) return null;
+  return (
+    <div className="mt-3 rounded-md border border-[#1F2937] bg-[#0B0F17] px-3.5 py-2 font-mono text-[11px] text-[#9CA3AF]">
+      <div className="mb-1 text-[#6B7280]">Router activity (delegated-ipfs.dev)</div>
+      {recent.map((e, i) => (
+        <div key={`${e.at}-${i}`} className={e.outcome.startsWith('HTTP 2') ? '' : 'text-[#F59E0B]'}>
+          {new Date(e.at).toLocaleTimeString()} {e.method} {e.name}… {e.outcome} · {Math.round(e.ms)} ms
+        </div>
+      ))}
+    </div>
+  );
+}
 
 interface ObservabilityDashboardProps {
   snapshot: MultiProfileAppSnapshot;
@@ -614,6 +632,8 @@ export function ObservabilityDashboard({
               {submitting ? 'Provisioning…' : 'Join Helper'}
             </button>
           </form>
+
+          <RouterActivity />
 
           {submitError && (
             <div

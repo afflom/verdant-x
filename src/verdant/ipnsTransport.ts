@@ -288,14 +288,53 @@ function payloadMatchesRef(
  * An override returns a Response for names it owns and null for everything else, which then goes to
  * the network unchanged, so real profiles are never affected while it is installed.
  */
+export interface RouterActivityEntry {
+  readonly at: number;
+  readonly method: string;
+  readonly name: string;
+  readonly outcome: string;
+  readonly ms: number;
+}
+const routerActivity: RouterActivityEntry[] = [];
+const routerActivityListeners = new Set<() => void>();
+let routerActivitySnapshot: readonly RouterActivityEntry[] = [];
+export function subscribeRouterActivity(listener: () => void): () => void {
+  routerActivityListeners.add(listener);
+  return () => routerActivityListeners.delete(listener);
+}
+export function getRouterActivity(): readonly RouterActivityEntry[] {
+  return routerActivitySnapshot;
+}
+function noteRouterActivity(entry: RouterActivityEntry): void {
+  routerActivity.push(entry);
+  if (routerActivity.length > 12) routerActivity.shift();
+  routerActivitySnapshot = [...routerActivity];
+  for (const l of routerActivityListeners) l();
+}
+
 type RouterFetchOverride = (url: string, init?: RequestInit) => Promise<Response | null>;
 let routerFetchOverride: RouterFetchOverride | null = null;
 export function setRouterFetchOverride(fn: RouterFetchOverride | null): void {
   routerFetchOverride = fn;
 }
 async function routerFetch(url: string, init?: RequestInit): Promise<Response> {
-  const hit = routerFetchOverride ? await routerFetchOverride(url, init) : null;
-  return hit ?? fetch(url, init);
+  const method = init?.method ?? 'GET';
+  const name = (/\/ipns\/([^?]+)/.exec(url)?.[1] ?? url).slice(0, 14);
+  const start = performance.now();
+  try {
+    const hit = routerFetchOverride ? await routerFetchOverride(url, init) : null;
+    const res = hit ?? (await fetch(url, init));
+    noteRouterActivity({ at: Date.now(), method, name, outcome: `HTTP ${res.status}`, ms: performance.now() - start });
+    return res;
+  } catch (err) {
+    const aborted = err instanceof DOMException && err.name === 'AbortError';
+    noteRouterActivity({
+      at: Date.now(), method, name,
+      outcome: aborted ? 'no answer (timed out)' : `blocked or unreachable (${err instanceof Error ? err.message : 'error'})`,
+      ms: performance.now() - start,
+    });
+    throw err;
+  }
 }
 
 async function fetchIpnsRecordFromRouter(
@@ -476,7 +515,7 @@ export async function resolveIpnsParts(
  * Direct browser CORS PUT to a write-capable IPNS router for publishing signed IPNS records
  * without any local Kubo daemon or Node proxy.
  */
-const PUT_TIMEOUT_MS = 10_000;
+const PUT_TIMEOUT_MS = 8_000;
 
 export async function publishIpnsRecordDirect(
   ipnsName: string,
@@ -510,7 +549,7 @@ export async function publishIpnsRecordReliable(
   signedRecordBytes: Uint8Array,
 ): Promise<{ ok: boolean; status: number }> {
   let last = { ok: false, status: 503 };
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       last = await publishIpnsRecordDirect(ipnsName, signedRecordBytes);
       // A record the router accepted, or refused outright (4xx), will not change on retry.
