@@ -76,11 +76,6 @@ export interface IpnsRouterConfig {
 
 export const IPNS_ROUTERS: readonly IpnsRouterConfig[] = [
   {
-    id: 'filebase',
-    label: 'ipfs.filebase.io',
-    buildGetUrl: (encodedName) => `https://ipfs.filebase.io/ipns/${encodedName}?format=ipns-record`,
-  },
-  {
     id: 'delegated-ipfs',
     label: 'delegated-ipfs.dev',
     buildGetUrl: (encodedName) => `https://delegated-ipfs.dev/routing/v1/ipns/${encodedName}`,
