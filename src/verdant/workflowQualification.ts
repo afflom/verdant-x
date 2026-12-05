@@ -825,7 +825,7 @@ export function createBrowserWorkflowQualification(deps: {
  * Generates an in-browser WebCrypto P-256 normative assessor binding (`prismpm/authority-binding/1`)
  * for local self-qualification and atomic weight-rewrite verification.
  */
-export async function createBrowserAssessorAuthority(bindingId = 'binding:designer-helper-assessor-v1'): Promise<{
+export async function createBrowserAssessorAuthority(bindingId = 'binding:verdant-studio-assessor-v1'): Promise<{
   bindingId: string;
   bindingBytes: Uint8Array;
   bindingSha256: string;

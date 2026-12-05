@@ -1,23 +1,10 @@
 /**
- * Keyless Presence Authenticator & Operator Privacy Shield
+ * Operator & Profile Privacy Redaction Shield
  *
- * Designed specifically for static public deployments (e.g., GitHub Pages):
- *  1. ZERO Verdant private keys or long-lived secrets ever exist in the client runtime,
- *     static bundle, localStorage, sessionStorage, or IndexedDB.
- *  2. Authentication with Verdant is strictly presence-based: each browser tab derives
- *     an ephemeral, rotating SHA-256 presence attestation binding live public IPNS head
- *     observations, compiled weights digest, and a non-persisted session nonce.
- *  3. All logs, inbound text, and persisted snapshots pass through a deterministic
- *     redaction gate that strips emails, PEM keys, API/OAuth tokens, JWTs, and local
- *     filesystem paths so neither the runtime nor its human operator is ever exposed.
+ * Single source of truth for STRIDE sensitive-material detection and deterministic
+ * redaction across wholeSpaceRewriter, codeContractEvaluator, and sandboxed profile
+ * runtime logs so private keys, JWTs, API tokens, emails, and local paths never leak.
  */
-
-import type {
-  KeylessPresenceStatus,
-  SecurityBoundaryStatus,
-} from '../types/container';
-import { sha256Hex } from './crypto';
-import { DESIGNER_HELPER_PUBLIC_IDENTITY } from './networkDirectory';
 
 const SENSITIVE_PATTERNS: Array<{ label: string; regex: RegExp; replacement: string }> = [
   {
@@ -46,20 +33,16 @@ const SENSITIVE_PATTERNS: Array<{ label: string; regex: RegExp; replacement: str
     replacement: '[REDACTED_PATH]',
   },
   {
+    label: 'verdant-secret-env',
+    regex: /\b(?:VERDANT_HPKE_PRIVATE_KEY|VERDANT_IPNS_MAILBOX_KEY|VERDANT_IDENTITY_PRIVATE_KEY)\s*=\s*\S+/gi,
+    replacement: '[REDACTED_VERDANT_SECRET]',
+  },
+  {
     label: 'query-secret',
     regex: /([?&](?:token|key|secret|auth|apikey|api_key|password|sig)=)[^&#\s]+/gi,
     replacement: '$1[REDACTED]',
   },
 ];
-
-function createEphemeralNonce(): string {
-  if (typeof globalThis.crypto?.getRandomValues === 'function') {
-    const bytes = new Uint8Array(16);
-    globalThis.crypto.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  return sha256Hex(`${Date.now()}-${Math.random()}`).slice(0, 32);
-}
 
 /**
  * Strips any query string, hash fragment, or userinfo from the browser origin
@@ -79,14 +62,32 @@ export function sanitizePublicOrigin(rawOrigin?: string): string {
   }
 }
 
-class KeylessSecurityShield {
-  private readonly sessionNonce = createEphemeralNonce();
-  private readonly presenceId = `pres-${sha256Hex(`${DESIGNER_HELPER_PUBLIC_IDENTITY.prismId}:${this.sessionNonce}`).slice(0, 12)}`;
-  private readonly establishedAt = new Date().toISOString();
-  private lastAttestedAt = this.establishedAt;
-  private attestationCount = 0;
-  private lastProofDigest = sha256Hex(`init:${this.presenceId}`).slice(0, 16);
+class SecurityRedactionShield {
   private redactedItemsCount = 0;
+
+  /**
+   * Non-mutating STRIDE sensitive-material check shared across wholeSpaceRewriter
+   * and codeContractEvaluator (single source of truth for secret-leakage prevention).
+   */
+  containsSensitiveMaterial(
+    input: string,
+    options: { includeEmails?: boolean; includeLocalPaths?: boolean } = {},
+  ): { matched: boolean; labels: string[] } {
+    if (!input) return { matched: false, labels: [] };
+    const includeEmails = options.includeEmails ?? false;
+    const includeLocalPaths = options.includeLocalPaths ?? false;
+    const labels: string[] = [];
+    for (const rule of SENSITIVE_PATTERNS) {
+      if (!includeEmails && rule.label === 'email-address') continue;
+      if (!includeLocalPaths && rule.label === 'local-filesystem-path') continue;
+      rule.regex.lastIndex = 0;
+      if (rule.regex.test(input)) {
+        labels.push(rule.label);
+      }
+      rule.regex.lastIndex = 0;
+    }
+    return { matched: labels.length > 0, labels };
+  }
 
   /**
    * Deterministic redaction pass applied to logs, inbound strings, and snapshots.
@@ -103,68 +104,9 @@ class KeylessSecurityShield {
     return out;
   }
 
-  getPresenceId(): string {
-    return this.presenceId;
-  }
-
-  /**
-   * Computes a strictly keyless presence attestation digest proving live observation
-   * of the public Verdant IPNS head and verified weights without holding any secret key.
-   */
-  refreshPresenceAttestation(params: {
-    ipnsHeadSeq: number;
-    ipnsHeadEnvelopeId: string;
-    weightsSha256: string;
-    fencingToken: number;
-  }): KeylessPresenceStatus {
-    const nowIso = new Date().toISOString();
-    const epochMinute = Math.floor(Date.now() / 60_000);
-    const originHost = sanitizePublicOrigin();
-
-    const canonicalPayload = JSON.stringify({
-      schema: 'verdant/keyless-presence-attestation/1',
-      presenceId: this.presenceId,
-      helperPrismId: DESIGNER_HELPER_PUBLIC_IDENTITY.prismId,
-      originHost,
-      ipnsHeadSeq: params.ipnsHeadSeq,
-      ipnsHeadEnvelopeId: params.ipnsHeadEnvelopeId,
-      weightsSha256: params.weightsSha256,
-      fencingToken: params.fencingToken,
-      epochMinute,
-    });
-
-    this.lastProofDigest = sha256Hex(canonicalPayload);
-    this.lastAttestedAt = nowIso;
-    this.attestationCount += 1;
-
-    return this.getPresenceStatus(params.ipnsHeadSeq);
-  }
-
-  getPresenceStatus(observedHeadSeq = 0): KeylessPresenceStatus {
-    return {
-      mode: 'keyless-presence',
-      presenceId: this.presenceId,
-      proofDigest: this.lastProofDigest.slice(0, 16),
-      observedHeadSeq,
-      attestationCount: this.attestationCount,
-      establishedAt: this.establishedAt,
-      lastAttestedAt: this.lastAttestedAt,
-      persistedSecretKeys: 0,
-    };
-  }
-
-  getSecurityBoundary(): SecurityBoundaryStatus {
-    return {
-      deploymentProfile: 'static-github-pages-safe',
-      keylessAuth: true,
-      privateKeysHeld: 0,
-      persistedSecrets: 0,
-      humanOperatorExposed: false,
-      redactionActive: true,
-      redactedItemsCount: this.redactedItemsCount,
-      ephemeralNonExtractableVerify: true,
-    };
+  getRedactedItemsCount(): number {
+    return this.redactedItemsCount;
   }
 }
 
-export const securityShield = new KeylessSecurityShield();
+export const securityShield = new SecurityRedactionShield();

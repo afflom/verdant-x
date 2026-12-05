@@ -17,7 +17,7 @@ import {
   RUNTIME_LIMITS,
   type IpnsRouterConfig,
 } from './runtimeConfig';
-import { verdantStore } from './verdantStore';
+import { verdantStore, type VerdantClientStore } from './verdantStore';
 
 const BASE32_ALPHA = 'abcdefghijklmnopqrstuvwxyz234567';
 const BASE32_LOOKUP = new Int8Array(128).fill(-1);
@@ -118,8 +118,16 @@ function getOrderedRouters(): IpnsRouterConfig[] {
   });
 }
 
-export function isPeerCircuitOpen(prismId: string, nowMs = Date.now()): boolean {
-  const st = peerCircuits.get(prismId);
+function buildCircuitKey(prismId: string, scopeKey: string): string {
+  return `${scopeKey}::${prismId}`;
+}
+
+export function isPeerCircuitOpen(
+  prismId: string,
+  nowMs = Date.now(),
+  scopeKey = 'default',
+): boolean {
+  const st = peerCircuits.get(buildCircuitKey(prismId, scopeKey));
   if (!st) return false;
   return st.consecutiveFailures >= RUNTIME_LIMITS.circuitBreakerFailureThreshold && nowMs < st.nextEligibleAtMs;
 }
@@ -129,12 +137,14 @@ export function recordPeerPollOutcome(
   ok: boolean,
   error?: string,
   nowMs = Date.now(),
+  scopeKey = 'default',
 ): void {
+  const key = buildCircuitKey(prismId, scopeKey);
   if (ok) {
-    peerCircuits.delete(prismId);
+    peerCircuits.delete(key);
     return;
   }
-  const prev = peerCircuits.get(prismId) ?? {
+  const prev = peerCircuits.get(key) ?? {
     consecutiveFailures: 0,
     nextEligibleAtMs: 0,
     lastError: null,
@@ -149,7 +159,7 @@ export function recordPeerPollOutcome(
     );
     nextEligibleAtMs = nowMs + backoff;
   }
-  peerCircuits.set(prismId, {
+  peerCircuits.set(key, {
     consecutiveFailures: nextFailures,
     nextEligibleAtMs,
     lastError: error ?? 'poll failed',
@@ -161,10 +171,14 @@ export function clearPeerCircuitsForTest(): void {
   routerHealth.clear();
 }
 
-export function getOpenCircuitCount(nowMs = Date.now()): number {
+export function getOpenCircuitCount(nowMs = Date.now(), scopeKey?: string): number {
   let count = 0;
-  for (const prismId of peerCircuits.keys()) {
-    if (isPeerCircuitOpen(prismId, nowMs)) count += 1;
+  const prefix = scopeKey ? `${scopeKey}::` : null;
+  for (const [key, st] of peerCircuits.entries()) {
+    if (prefix && !key.startsWith(prefix)) continue;
+    if (st.consecutiveFailures >= RUNTIME_LIMITS.circuitBreakerFailureThreshold && nowMs < st.nextEligibleAtMs) {
+      count += 1;
+    }
   }
   return count;
 }
@@ -242,6 +256,34 @@ export function decodeIpnsRecordPayload(rawRecord: Uint8Array | null): Uint8Arra
   return cidBytes.subarray(offset, offset + length);
 }
 
+const HEAD_FRESHNESS_GRACE_MS = 650;
+let preferSameOriginIpnsProxy = false;
+let directCorsFailureStreak = 0;
+
+async function fetchIpnsRecordFromSameOriginProxy(
+  encodedName: string,
+  isHead: boolean,
+  timeoutMs: number,
+): Promise<Uint8Array | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`/api/verdant/ipns/${encodedName}?head=${isHead ? '1' : '0'}`, {
+      method: 'GET',
+      headers: { Accept: 'application/vnd.ipfs.ipns-record' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return decodeIpnsRecordPayload(bytes) ? bytes : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchIpnsRecordFromRouter(
   router: IpnsRouterConfig,
   encodedName: string,
@@ -258,7 +300,11 @@ async function fetchIpnsRecordFromRouter(
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!decodeIpnsRecordPayload(bytes)) {
+      throw new Error('Malformed IPNS inline payload');
+    }
     recordRouterOutcome(router.id, true, performance.now() - start);
+    directCorsFailureStreak = 0;
     return bytes;
   } catch (err) {
     recordRouterOutcome(router.id, false, performance.now() - start);
@@ -268,16 +314,75 @@ async function fetchIpnsRecordFromRouter(
   }
 }
 
+function extractIssuedAtFromRecord(bytes: Uint8Array): string {
+  const payloadBytes = decodeIpnsRecordPayload(bytes);
+  if (!payloadBytes) return '';
+  try {
+    const env = JSON.parse(textDecoder.decode(payloadBytes)) as { issuedAt?: string };
+    return typeof env.issuedAt === 'string' ? env.issuedAt : '';
+  } catch {
+    return '';
+  }
+}
+
+async function raceDirectRoutersForHead(
+  routers: IpnsRouterConfig[],
+  encodedName: string,
+  timeoutMs: number,
+): Promise<Uint8Array | null> {
+  return new Promise<Uint8Array | null>((resolve) => {
+    let settledCount = 0;
+    let resolved = false;
+    let bestRecord: Uint8Array | null = null;
+    let bestIssuedAt = '';
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = () => {
+      if (resolved) return;
+      resolved = true;
+      if (graceTimer) clearTimeout(graceTimer);
+      resolve(bestRecord);
+    };
+
+    for (const router of routers) {
+      fetchIpnsRecordFromRouter(router, encodedName, timeoutMs)
+        .then(
+          (bytes) => {
+            const issuedAt = extractIssuedAtFromRecord(bytes);
+            if (!bestRecord || issuedAt > bestIssuedAt) {
+              bestRecord = bytes;
+              bestIssuedAt = issuedAt;
+            }
+            if (!graceTimer && !resolved) {
+              graceTimer = setTimeout(finish, HEAD_FRESHNESS_GRACE_MS);
+            }
+          },
+          () => {
+            // router failed or timed out
+          },
+        )
+        .finally(() => {
+          settledCount += 1;
+          if (settledCount === routers.length) {
+            finish();
+          }
+        });
+    }
+  });
+}
+
 export async function fetchIpnsRawRecord(
   ipnsName: string,
   isHead: boolean,
+  store: VerdantClientStore = verdantStore,
 ): Promise<{ bytes: Uint8Array | null; cacheHit: boolean }> {
+  const flightKey = `${store.getDbName()}:${ipnsName}`;
   if (!isHead) {
-    const cached = await verdantStore.getIpnsPart(ipnsName);
+    const cached = await store.getIpnsPart(ipnsName);
     if (cached && cached.byteLength > 0) {
       return { bytes: cached, cacheHit: true };
     }
-    const existingFlight = inFlightParts.get(ipnsName);
+    const existingFlight = inFlightParts.get(flightKey);
     if (existingFlight) {
       return existingFlight;
     }
@@ -290,49 +395,68 @@ export async function fetchIpnsRawRecord(
   if (!isHead) {
     const flight = (async () => {
       try {
-        const record = await Promise.any(
-          routers.map((r) => fetchIpnsRecordFromRouter(r, encoded, timeoutMs)),
-        );
-        await verdantStore.putIpnsPart(ipnsName, record);
-        return { bytes: record, cacheHit: false };
+        let record: Uint8Array | null = null;
+        if (preferSameOriginIpnsProxy) {
+          record = await fetchIpnsRecordFromSameOriginProxy(encoded, false, timeoutMs);
+        }
+        if (!record) {
+          try {
+            record = await Promise.any(
+              routers.map((r) => fetchIpnsRecordFromRouter(r, encoded, timeoutMs)),
+            );
+          } catch {
+            record = await fetchIpnsRecordFromSameOriginProxy(encoded, false, timeoutMs);
+            if (record) {
+              directCorsFailureStreak += 1;
+              if (directCorsFailureStreak >= 2) preferSameOriginIpnsProxy = true;
+            }
+          }
+        }
+        if (record) {
+          await store.putIpnsPart(ipnsName, record);
+          return { bytes: record, cacheHit: false };
+        }
+        return { bytes: null, cacheHit: false };
       } catch {
         return { bytes: null, cacheHit: false };
       } finally {
-        inFlightParts.delete(ipnsName);
+        inFlightParts.delete(flightKey);
       }
     })();
-    inFlightParts.set(ipnsName, flight);
+    inFlightParts.set(flightKey, flight);
     return flight;
   }
 
-  // For mutable mailbox heads, query routers in parallel and pick newest issuedAt
-  const settled = await Promise.allSettled(
-    routers.map((r) => fetchIpnsRecordFromRouter(r, encoded, timeoutMs)),
-  );
-  let bestRecord: Uint8Array | null = null;
-  let bestIssuedAt = '';
-
-  for (const r of settled) {
-    if (r.status !== 'fulfilled' || !r.value) continue;
-    const payloadBytes = decodeIpnsRecordPayload(r.value);
-    if (!payloadBytes) continue;
-    try {
-      const env = JSON.parse(textDecoder.decode(payloadBytes)) as { issuedAt?: string };
-      const issuedAt = typeof env.issuedAt === 'string' ? env.issuedAt : '';
-      if (!bestRecord || issuedAt > bestIssuedAt) {
-        bestRecord = r.value;
-        bestIssuedAt = issuedAt;
-      }
-    } catch {
-      if (!bestRecord) bestRecord = r.value;
+  // Mutable mailbox head: fast-race routers with a short freshness grace window,
+  // falling back cleanly to the same-origin IPNS proxy when browser CORS blocks direct routers.
+  if (preferSameOriginIpnsProxy) {
+    const proxied = await fetchIpnsRecordFromSameOriginProxy(encoded, true, timeoutMs);
+    if (proxied) {
+      return { bytes: proxied, cacheHit: false };
     }
+    preferSameOriginIpnsProxy = false;
   }
 
-  return { bytes: bestRecord, cacheHit: false };
+  const directRecord = await raceDirectRoutersForHead(routers, encoded, timeoutMs);
+  if (directRecord) {
+    return { bytes: directRecord, cacheHit: false };
+  }
+
+  const proxiedFallback = await fetchIpnsRecordFromSameOriginProxy(encoded, true, timeoutMs);
+  if (proxiedFallback) {
+    directCorsFailureStreak += 1;
+    if (directCorsFailureStreak >= 2) {
+      preferSameOriginIpnsProxy = true;
+    }
+    return { bytes: proxiedFallback, cacheHit: false };
+  }
+
+  return { bytes: null, cacheHit: false };
 }
 
 export async function resolveIpnsParts(
   parts: IpnsPartRef[],
+  store: VerdantClientStore = verdantStore,
 ): Promise<{ payload: Uint8Array | null; cacheHits: number; cacheMisses: number }> {
   const chunks = new Array<Uint8Array>(parts.length);
   let cacheHits = 0;
@@ -343,7 +467,7 @@ export async function resolveIpnsParts(
     const slice = parts.slice(i, i + batchSize);
     const resolved = await Promise.all(
       slice.map(async (part) => {
-        const { bytes, cacheHit } = await fetchIpnsRawRecord(part.ipns, false);
+        const { bytes, cacheHit } = await fetchIpnsRawRecord(part.ipns, false, store);
         if (cacheHit) cacheHits += 1;
         else cacheMisses += 1;
         return decodeIpnsRecordPayload(bytes);
@@ -385,17 +509,52 @@ export async function publishIpnsRecordDirect(
   return { ok: res.ok, status: res.status };
 }
 
-export async function pollPeerMailboxDirect(peer: {
-  prismId: string;
-  label: string;
-  ipnsMailbox: string;
-}): Promise<PeerMailboxPollResult> {
+/**
+ * Publishes an already-signed IPNS V2 record via the stateless same-origin proxy first
+ * (avoiding browser CORS failures on PUT) and falls back to direct router CORS PUT.
+ */
+export async function publishIpnsRecordReliable(
+  ipnsName: string,
+  signedRecordBytes: Uint8Array,
+): Promise<{ ok: boolean; status: number }> {
+  if (typeof window !== 'undefined' && typeof fetch === 'function') {
+    const encoded = encodeURIComponent(ipnsName);
+    const body = new Uint8Array(signedRecordBytes.byteLength);
+    body.set(signedRecordBytes);
+    try {
+      const res = await fetch(`/api/verdant/ipns/${encoded}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/vnd.ipfs.ipns-record' },
+        body,
+      });
+      if (res.ok) {
+        return { ok: true, status: res.status };
+      }
+    } catch {
+      // Fall back to direct router PUT below
+    }
+  }
+  try {
+    return await publishIpnsRecordDirect(ipnsName, signedRecordBytes);
+  } catch {
+    return { ok: false, status: 503 };
+  }
+}
+
+export async function pollPeerMailboxDirect(
+  peer: {
+    prismId: string;
+    label: string;
+    ipnsMailbox: string;
+  },
+  store: VerdantClientStore = verdantStore,
+): Promise<PeerMailboxPollResult> {
   const start = performance.now();
   let cacheHits = 0;
   let cacheMisses = 0;
 
   try {
-    const { bytes } = await fetchIpnsRawRecord(peer.ipnsMailbox, true);
+    const { bytes } = await fetchIpnsRawRecord(peer.ipnsMailbox, true, store);
     const payloadBytes = decodeIpnsRecordPayload(bytes);
     if (!payloadBytes) {
       return {
@@ -452,7 +611,7 @@ export async function pollPeerMailboxDirect(peer: {
     if (!relayPayload && Array.isArray(envelope.payload?.relayPayloadRef?.parts)) {
       const parts = envelope.payload!.relayPayloadRef!.parts!;
       if (parts.length > 0 && parts.length <= RUNTIME_LIMITS.ipnsMaxPartsPerEnvelope) {
-        const res = await resolveIpnsParts(parts);
+        const res = await resolveIpnsParts(parts, store);
         cacheHits += res.cacheHits;
         cacheMisses += res.cacheMisses;
         if (res.payload) {
@@ -501,10 +660,12 @@ export async function pollPeerMailboxDirect(peer: {
  */
 export async function pollPeersWithConcurrency(
   peers: Array<{ prismId: string; label: string; ipnsMailbox: string }>,
-  concurrencyLimit = RUNTIME_LIMITS.maxConcurrentPeerPolls,
+  concurrencyLimit: number = RUNTIME_LIMITS.maxConcurrentPeerPolls,
+  store: VerdantClientStore = verdantStore,
 ): Promise<PeerMailboxPollResult[]> {
   const results = new Array<PeerMailboxPollResult>(peers.length);
   const limit = Math.max(1, Math.min(concurrencyLimit, peers.length || 1));
+  const scopeKey = store.getDbName();
   let cursor = 0;
 
   const worker = async () => {
@@ -513,7 +674,7 @@ export async function pollPeersWithConcurrency(
       cursor += 1;
       const peer = peers[idx];
 
-      if (isPeerCircuitOpen(peer.prismId)) {
+      if (isPeerCircuitOpen(peer.prismId, Date.now(), scopeKey)) {
         results[idx] = {
           peerPrismId: peer.prismId,
           peerLabel: peer.label,
@@ -531,8 +692,8 @@ export async function pollPeersWithConcurrency(
         continue;
       }
 
-      const res = await pollPeerMailboxDirect(peer);
-      recordPeerPollOutcome(peer.prismId, res.ok, res.error);
+      const res = await pollPeerMailboxDirect(peer, store);
+      recordPeerPollOutcome(peer.prismId, res.ok, res.error, Date.now(), scopeKey);
       results[idx] = res;
     }
   };
@@ -540,3 +701,101 @@ export async function pollPeersWithConcurrency(
   await Promise.all(Array.from({ length: limit }, () => worker()));
   return results;
 }
+
+/**
+ * Walks `envelope.payload.prev.parts` backwards up to `maxDepth` unseen envelopes
+ * so multi-message bursts from an active peer between poll intervals are never dropped.
+ */
+export async function resolvePrevEnvelopes(
+  headResult: PeerMailboxPollResult,
+  seenEnvelopeIds: Set<string>,
+  maxDepth = 3,
+  store: VerdantClientStore = verdantStore,
+): Promise<PeerMailboxPollResult[]> {
+  const chain: PeerMailboxPollResult[] = [];
+  let cursor = headResult.envelope;
+
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    const prev = cursor?.payload?.prev;
+    if (!prev?.parts || prev.parts.length === 0) break;
+    if (prev.id && seenEnvelopeIds.has(prev.id)) break;
+
+    const start = performance.now();
+    const resolved = await resolveIpnsParts(prev.parts, store);
+    if (!resolved.payload) break;
+
+    try {
+      const rawEnv = JSON.parse(textDecoder.decode(resolved.payload)) as {
+        id?: string;
+        envelopeId?: string;
+        sequence?: number;
+        seq?: number;
+        issuedAt?: string;
+        digest?: string;
+        senderPrismId?: string;
+        destinationKeyId?: string;
+        payload?: DecodedVerdantEnvelope['payload'];
+      };
+      const envId = rawEnv.envelopeId ?? rawEnv.id ?? prev.id ?? 'env-prev';
+      if (seenEnvelopeIds.has(envId)) break;
+
+      const env: DecodedVerdantEnvelope = {
+        envelopeId: envId,
+        sequence:
+          typeof rawEnv.sequence === 'number'
+            ? rawEnv.sequence
+            : typeof rawEnv.seq === 'number'
+              ? rawEnv.seq
+              : prev.seq ?? Math.max(1, (cursor?.sequence ?? 2) - 1),
+        issuedAt: rawEnv.issuedAt ?? new Date().toISOString(),
+        digest: rawEnv.digest ?? prev.digest ?? '',
+        senderPrismId: rawEnv.senderPrismId ?? headResult.peerPrismId,
+        destinationKeyId: rawEnv.destinationKeyId,
+        payload: rawEnv.payload,
+      };
+
+      let relayPayload: Record<string, unknown> | null = env.payload?.relayPayload ?? null;
+      let partsResolved = prev.parts.length;
+      let cacheHits = resolved.cacheHits;
+      let cacheMisses = resolved.cacheMisses;
+
+      if (!relayPayload && Array.isArray(env.payload?.relayPayloadRef?.parts)) {
+        const parts = env.payload.relayPayloadRef.parts;
+        if (parts.length > 0 && parts.length <= RUNTIME_LIMITS.ipnsMaxPartsPerEnvelope) {
+          const payloadRes = await resolveIpnsParts(parts, store);
+          cacheHits += payloadRes.cacheHits;
+          cacheMisses += payloadRes.cacheMisses;
+          if (payloadRes.payload) {
+            partsResolved += parts.length;
+            try {
+              relayPayload = JSON.parse(textDecoder.decode(payloadRes.payload)) as Record<string, unknown>;
+            } catch {
+              relayPayload = null;
+            }
+          }
+        }
+      }
+
+      chain.push({
+        peerPrismId: headResult.peerPrismId,
+        peerLabel: headResult.peerLabel,
+        ipnsMailbox: headResult.ipnsMailbox,
+        ok: true,
+        durationMs: Math.round(performance.now() - start),
+        envelope: env,
+        relayPayload,
+        partsResolved,
+        cacheHits,
+        cacheMisses,
+      });
+
+      cursor = env;
+    } catch {
+      break;
+    }
+  }
+
+  // Return oldest-first so thread events ingest in chronological order
+  return chain.reverse();
+}
+

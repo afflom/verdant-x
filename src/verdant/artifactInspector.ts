@@ -13,6 +13,8 @@
  */
 
 import type { ThreadEventSummary } from '../types/container';
+import { verifyCodeArtifactWithAcornAst } from './authoritativeValidators';
+import { evaluateDeclarativeCodeContracts } from './codeContractEvaluator';
 import { sha256Hex } from './crypto';
 import {
   extractReleaseTags,
@@ -286,79 +288,43 @@ function inspectCodeText(params: {
     }
 
     indexLineSymbols(symbols, rawLine, lineNo);
+  }
 
-    // General security & code-safety checks
-    if (/\b(?:eval\s*\(|new\s+Function\s*\(|dangerouslySetInnerHTML|\binnerHTML\s*=)/.test(rawLine)) {
-      findings.push({
-        severity: 'fail',
-        rule: 'unsafe-dynamic-eval-or-html',
-        line: lineNo,
-        detail: `Unsafe dynamic execution or raw HTML sink at L${lineNo}`,
-      });
-    }
-    if (/AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z ]+ PRIVATE KEY-----/.test(rawLine)) {
-      findings.push({
-        severity: 'fail',
-        rule: 'hardcoded-secret-material',
-        line: lineNo,
-        detail: `Potential hardcoded secret or private key material at L${lineNo}`,
-      });
-    }
-    if (/localStorage\.setItem\s*\([^)]*(?:private|secret|token|key)/i.test(rawLine)) {
-      findings.push({
-        severity: 'fail',
-        rule: 'client-secret-persistence',
-        line: lineNo,
-        detail: `Potential secret/private key persisted to localStorage at L${lineNo}`,
-      });
+  // Evaluate universal security + domain contracts from the declarative Studio model bundle
+  const contractEval = evaluateDeclarativeCodeContracts(params.text, params.startLine);
+  findings.push(...contractEval.findings);
+
+  // Authoritative Acorn ESTree AST validation for JS/TS source artifacts
+  if (/\.(?:[cm]?js|jsx|ts|tsx)$/i.test(params.path) || !params.path.includes('.')) {
+    const astRes = verifyCodeArtifactWithAcornAst(params.text, params.path);
+    if (astRes.astValid) {
+      for (const sym of astRes.declaredSymbols) {
+        recordSymbolHit(symbols, sym.name, 'def', params.startLine + sym.line - 1);
+      }
+      for (const v of astRes.astViolations) {
+        const adjLine = params.startLine + v.line - 1;
+        if (!findings.some((f) => f.line === adjLine && f.severity === 'fail')) {
+          findings.push({
+            severity: 'fail',
+            rule: v.rule,
+            line: adjLine,
+            detail: `Acorn ESTree AST: ${v.detail}`,
+          });
+        }
+      }
     }
   }
 
-  const signProposalDefLines = symbols.signProposal?.defLines ?? [];
-  const signProposalCallLines = symbols.signProposal?.callLines ?? [];
-  const releaseActionMountLines = symbols.VerdantReleaseSignatureAction?.jsxMountLines ?? [];
+  const { directSignSymbol, actionComponentName } = contractEval.releaseSigningSymbols;
+  const signProposalDefLines = symbols[directSignSymbol]?.defLines ?? [];
+  const signProposalCallLines = symbols[directSignSymbol]?.callLines ?? [];
+  const releaseActionMountLines = symbols[actionComponentName]?.jsxMountLines ?? [];
 
-  const hasNativeDisabledGuard =
-    /disabled=\{\s*[^}]+\s*\}/.test(params.text) &&
-    (/!eligible\s*\|\|\s*!shown\s*\|\|\s*!session/.test(params.text) ||
-      /!(?:shown|signingRequest|eligible|session)/i.test(params.text));
-
-  const hasShownRequestBinding =
-    (/readHumanReleaseRequest\b/.test(params.text) &&
-      /signHumanReleaseRequest\s*\(\s*session,\s*scope,\s*shown\b/.test(params.text) &&
-      /shown\.id\b/.test(params.text)) ||
-    (/\bshownSigningRequestId\b/.test(params.text) &&
-      /signingRequestId:\s*shownSigningRequestId\b/.test(params.text));
-
-  const hasGenerationStaleGuard =
-    /generation(?:Ref)?\.current/.test(params.text) ||
-    /getContextGeneration\b/.test(params.text) ||
-    /\bAbortController\b/.test(params.text);
-
-  const hasPrincipalMismatchGuard =
-    /session\.principalPrismId\s*!==\s*viewerPrismId/.test(params.text) ||
-    /principal(?:Id|PrismId)?\s*!==\s*(?:currentPrincipal|viewerPrism)/i.test(params.text) ||
-    /crypto\.subtle\.verify\b/.test(params.text);
-
-  const hasRefreshControl =
-    /Check issuer request/i.test(params.text) ||
-    /Refresh signing request/i.test(params.text) ||
-    /setRefresh\(/.test(params.text);
-
-  if (hasGenerationStaleGuard) {
-    findings.push({
-      severity: 'pass',
-      rule: 'async-stale-guard',
-      detail: 'Async stale-generation or abort guard present',
-    });
-  }
-  if (hasPrincipalMismatchGuard) {
-    findings.push({
-      severity: 'pass',
-      rule: 'identity-or-signature-guard',
-      detail: 'Identity mismatch or cryptographic signature verification guard present',
-    });
-  }
+  const hasNativeDisabledGuard = contractEval.passedRuleIds.has('native-disabled-guard');
+  const hasShownRequestBinding = contractEval.passedRuleIds.has('shown-request-binding');
+  const hasGenerationStaleGuard = contractEval.passedRuleIds.has('async-stale-guard');
+  const hasPrincipalMismatchGuard = contractEval.passedRuleIds.has('identity-or-signature-guard');
+  const hasRefreshControl = contractEval.passedRuleIds.has('refresh-control-present');
 
   const fullFileVerified =
     Boolean(params.declaredSha256) &&
@@ -498,8 +464,17 @@ function evaluateWitnessPacket(params: {
           : typeof meta.baseTree === 'string'
             ? meta.baseTree
             : null;
-    const commit = typeof meta.baseCommit === 'string' ? meta.baseCommit : null;
+    const commit =
+      typeof meta.commit === 'string'
+        ? meta.commit
+        : typeof meta.baseCommit === 'string'
+          ? meta.baseCommit
+          : null;
     const hasSecurityFail = diffFiles.some((f) => f.findings.some((x) => x.severity === 'fail'));
+    const fileRanges = diffFiles
+      .map((f) => `${f.path} (L${f.startLine}-${f.endLine})`)
+      .slice(0, 4)
+      .join(', ');
     return {
       witnessId: params.witnessId,
       kind: 'unified-diff',
@@ -515,7 +490,7 @@ function evaluateWitnessPacket(params: {
       sha256Verified,
       files: diffFiles,
       releaseSigningVerdict: !sha256Verified || hasSecurityFail ? 'FAIL' : 'PASS',
-      verdictSummary: `Unified diff decoded (${diffFiles.length} file(s): ${diffFiles.map((f) => f.path).slice(0, 3).join(', ')}, ${params.rawBytes.byteLength}B, sha ${computedSha256.slice(0, 8)} ${sha256Verified ? 'ok' : 'MISMATCH'}).`,
+      verdictSummary: `Unified diff decoded (${diffFiles.length} file(s): ${fileRanges}; ${params.rawBytes.byteLength}B, sha256=${computedSha256} ${sha256Verified ? 'ok' : 'MISMATCH'}).`,
     };
   }
 
@@ -543,20 +518,22 @@ function evaluateWitnessPacket(params: {
   const commit =
     typeof parsed.commit === 'string'
       ? parsed.commit
-      : typeof meta.baseCommit === 'string'
-        ? meta.baseCommit
-        : null;
+      : typeof meta.commit === 'string'
+        ? meta.commit
+        : typeof meta.baseCommit === 'string'
+          ? meta.baseCommit
+          : null;
 
   const files: InspectedSourceFile[] = [];
   let kind: InspectedWitness['kind'] = 'source-bundle';
 
-  // Shape 1: rc3 structured packet ({ panel, action })
+  // Shape 1: Structured component packet ({ panel, action }) — require declared path or neutral role key
   if (parsed.panel && typeof parsed.panel === 'object') {
     const p = parsed.panel as Record<string, unknown>;
     if (typeof p.text === 'string') {
       files.push(
         inspectCodeText({
-          path: typeof p.path === 'string' ? p.path : 'src/components/VerdantSpaceProposalsPanel.tsx',
+          path: typeof p.path === 'string' && p.path.trim() ? p.path.trim() : 'panel-source.tsx',
           text: p.text,
           startLine: typeof p.start === 'number' ? p.start : 1,
           endLine: typeof p.end === 'number' ? p.end : undefined,
@@ -570,7 +547,7 @@ function evaluateWitnessPacket(params: {
     if (typeof a.text === 'string') {
       files.push(
         inspectCodeText({
-          path: typeof a.path === 'string' ? a.path : 'src/components/VerdantReleaseSignatureAction.tsx',
+          path: typeof a.path === 'string' && a.path.trim() ? a.path.trim() : 'action-source.tsx',
           text: a.text,
           startLine: typeof a.start === 'number' ? a.start : 1,
           endLine: typeof a.end === 'number' ? a.end : undefined,
@@ -783,7 +760,7 @@ function evaluateWitnessPacket(params: {
   };
 }
 
-class ClientArtifactInspector {
+export class ClientArtifactInspector {
   private readonly witnessesByKey = new Map<string, InspectedWitness>();
   private readonly processedEventIds = new Set<string>();
   private readonly pendingChunksByKey = new Map<string, Map<number, ThreadEventSummary>>();
@@ -925,6 +902,22 @@ class ClientArtifactInspector {
           b64: d.patchGzipBase64,
           sha256: typeof d.rawSha256 === 'string' ? d.rawSha256 : null,
         });
+      } else if (
+        typeof d.payload === 'string' &&
+        d.payload.length >= 24 &&
+        typeof d.encoding === 'string' &&
+        /base64/i.test(d.encoding)
+      ) {
+        singles.push({
+          ev,
+          b64: d.payload,
+          sha256:
+            typeof d.sha256 === 'string'
+              ? d.sha256
+              : typeof d.rawSha256 === 'string'
+                ? d.rawSha256
+                : null,
+        });
       } else if (typeof d.diff === 'string' && d.diff.length > 20) {
         inlinePayloads.push({
           ev,
@@ -996,8 +989,10 @@ class ClientArtifactInspector {
       const key = `single:${item.ev.id}`;
       if (this.witnessesByKey.has(key)) continue;
       try {
-        const gzBytes = base64ToUint8Array(item.b64);
-        const rawBytes = await gunzipBytesBrowser(gzBytes);
+        const decodedBytes = base64ToUint8Array(item.b64);
+        const isGzip =
+          decodedBytes.byteLength >= 2 && decodedBytes[0] === 0x1f && decodedBytes[1] === 0x8b;
+        const rawBytes = isGzip ? await gunzipBytesBrowser(decodedBytes) : decodedBytes;
         const witness = evaluateWitnessPacket({
           witnessId: key,
           partEventIds: [item.ev.id],

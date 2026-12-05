@@ -14,13 +14,14 @@
 
 import type {
   AssistantMetrics,
+  ProjectStudioContext,
+  PublicPeerEntry,
   ThreadEventSummary,
   WakeRecord,
   WorkItem,
   WorkItemStatus,
 } from '../types/container';
 import type { InspectedWitness } from './artifactInspector';
-import type { PublicPeerEntry } from './networkDirectory';
 import { RUNTIME_LIMITS, RUNTIME_META } from './runtimeConfig';
 import type { PersistedRefinementState } from './selfRefiner';
 
@@ -40,6 +41,7 @@ export interface PersistedRuntimeState {
   workItems?: WorkItem[];
   refinement?: PersistedRefinementState;
   witnesses?: InspectedWitness[];
+  projectContexts?: ProjectStudioContext[];
 }
 
 const WORK_STATUS_RANK: Record<WorkItemStatus, number> = {
@@ -120,9 +122,30 @@ function mergeWitnessesCrdt(
     .slice(0, RUNTIME_LIMITS.maxCachedWitnesses);
 }
 
-class VerdantClientStore {
+function mergeProjectContextsCrdt(
+  existing: ProjectStudioContext[] = [],
+  incoming: ProjectStudioContext[] = [],
+): ProjectStudioContext[] {
+  const byId = new Map<string, ProjectStudioContext>();
+  for (const ctx of [...existing, ...incoming]) {
+    if (!ctx?.projectId) continue;
+    const prev = byId.get(ctx.projectId);
+    if (!prev || ctx.updatedAt >= prev.updatedAt) {
+      byId.set(ctx.projectId, {
+        ...ctx,
+        boundThreadIds: [...new Set([...(prev?.boundThreadIds ?? []), ...(ctx.boundThreadIds ?? [])])],
+        boundKeywords: [...new Set([...(prev?.boundKeywords ?? []), ...(ctx.boundKeywords ?? [])])],
+      });
+    }
+  }
+  return [...byId.values()];
+}
+
+export class VerdantClientStore {
+  private readonly dbName: string;
   private db: IDBDatabase | null = null;
   private initPromise: Promise<void> | null = null;
+  private initialized = false;
   private usingIdb = false;
 
   // Bounded in-memory caches for fast synchronous reads & non-IDB fallback
@@ -138,16 +161,30 @@ class VerdantClientStore {
   // Serialized async write queue preventing concurrent CRDT read-modify-write races
   private saveQueue: Promise<unknown> = Promise.resolve();
 
+  constructor(dbName: string = DB_NAME) {
+    this.dbName = dbName;
+  }
+
+  getDbName(): string {
+    return this.dbName;
+  }
+
   async init(): Promise<void> {
     if (this.initPromise) return this.initPromise;
-    this.initPromise = this.openDb();
+    this.initPromise = this.openDb().finally(() => {
+      this.initialized = true;
+    });
     return this.initPromise;
+  }
+
+  isReady(): boolean {
+    return this.initialized;
   }
 
   getStorageBackendLabel(): string {
     return this.usingIdb
-      ? `IndexedDB (${DB_NAME})`
-      : 'In-Memory Browser Store';
+      ? `IndexedDB (${this.dbName})`
+      : `In-Memory Sandbox (${this.dbName})`;
   }
 
   isIndexedDbActive(): boolean {
@@ -162,7 +199,29 @@ class VerdantClientStore {
 
     try {
       this.db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const req = globalThis.indexedDB.open(DB_NAME, DB_VERSION);
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            reject(new Error('IndexedDB open timed out'));
+          }
+        }, 2_000);
+
+        const finishResolve = (db: IDBDatabase) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(db);
+        };
+
+        const finishReject = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        };
+
+        const req = globalThis.indexedDB.open(this.dbName, DB_VERSION);
         req.onupgradeneeded = () => {
           const db = req.result;
           if (!db.objectStoreNames.contains(STORE_KV)) db.createObjectStore(STORE_KV);
@@ -174,11 +233,15 @@ class VerdantClientStore {
             db.createObjectStore(STORE_EVENTS, { keyPath: 'id' });
           }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error ?? new Error('IndexedDB open failed'));
+        req.onblocked = () => finishReject(new Error('IndexedDB open blocked'));
+        req.onsuccess = () => finishResolve(req.result);
+        req.onerror = () => finishReject(req.error ?? new Error('IndexedDB open failed'));
       });
       this.usingIdb = true;
-      await this.hydrateMemoryCaches();
+      await Promise.race([
+        this.hydrateMemoryCaches(),
+        new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+      ]);
     } catch {
       this.usingIdb = false;
       this.db = null;
@@ -465,6 +528,10 @@ class VerdantClientStore {
     const mergedWakes = mergeWakesCrdt(existing?.wakes, incoming.wakes);
     const mergedWork = mergeWorkItemsCrdt(existing?.workItems, incoming.workItems);
     const mergedWitnesses = mergeWitnessesCrdt(existing?.witnesses, incoming.witnesses);
+    const mergedContexts = mergeProjectContextsCrdt(
+      existing?.projectContexts,
+      incoming.projectContexts,
+    );
 
     const mergedMetrics: AssistantMetrics = {
       wakesEvaluated: Math.max(existing?.metrics?.wakesEvaluated ?? 0, incoming.metrics.wakesEvaluated),
@@ -510,6 +577,7 @@ class VerdantClientStore {
       workItems: mergedWork,
       refinement: incoming.refinement ?? existing?.refinement,
       witnesses: mergedWitnesses,
+      projectContexts: mergedContexts,
     });
     return nextRevision;
   }

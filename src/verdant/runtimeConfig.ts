@@ -30,10 +30,10 @@ export const RUNTIME_LIMITS = {
   maxSpans: 80,
 
   // Network & polling scaling bounds
-  ipnsFetchTimeoutMs: 8_000,
+  ipnsFetchTimeoutMs: 4_500,
   ipnsPartBatchSize: 6,
   ipnsMaxPartsPerEnvelope: 24,
-  maxConcurrentPeerPolls: 4,
+  maxConcurrentPeerPolls: 6,
   maxPollPeersPerCycle: 16,
   circuitBreakerFailureThreshold: 3,
   circuitBreakerBaseBackoffMs: 30_000,
@@ -56,17 +56,6 @@ export const RUNTIME_LIMITS = {
   maxCoalesceMs: 6_000,
 } as const;
 
-export const NON_CODE_IDENTIFIERS = new Set([
-  'caseygpt',
-  'verdantui',
-  'webcrypto',
-  'indexeddb',
-  'broadcastchannel',
-  'javascript',
-  'typescript',
-  'github',
-]);
-
 export interface IpnsRouterConfig {
   id: string;
   label: string;
@@ -81,45 +70,45 @@ export const IPNS_ROUTERS: readonly IpnsRouterConfig[] = [
     buildGetUrl: (encodedName) => `https://delegated-ipfs.dev/routing/v1/ipns/${encodedName}`,
     buildPutUrl: (encodedName) => `https://delegated-ipfs.dev/routing/v1/ipns/${encodedName}`,
   },
+  {
+    id: 'r4labs',
+    label: 'ipfs.r4labs.org',
+    buildGetUrl: (encodedName) => `https://ipfs.r4labs.org/ipns/${encodedName}?format=ipns-record`,
+  },
 ];
 
 /**
- * Known baseline/reference hashes that should NOT be misclassified as an unreviewed
- * successor release candidate when cited alongside an actual review request.
+ * Dynamic baseline/identity noise hash set populated at runtime from observed peer
+ * identity fingerprints (`prism:...-XXXXXXXX`) and declared baseline commits so
+ * principal suffixes are never misclassified as unreviewed commit targets.
  */
-const BASELINE_NOISE_HASHES = new Set<string>([
-  '26da5522',
-  '26da55220ce09cba67933787b55e195489c9ef7c',
-  '0ba406c0',
-  '8bb8886e',
-  '69692512',
-  '13be0808',
-  '30e6179d',
-  'd9287719',
-  'd0571afa',
-  'f23d756e',
-]);
+const baselineNoiseHashes = new Set<string>();
 
 /**
- * Dynamic alias registry mapping release/subject tags (e.g., `rc2`, `rc3`, `rc4`)
- * to associated tree/commit/packet hashes learned from seed pins AND live decoded witnesses.
+ * Dynamic alias registry mapping observed release/subject tags (e.g., `rc1`, `rc2`, ...)
+ * to tree/commit/packet hashes learned strictly from live Verdant events and decoded witnesses.
  */
-const dynamicSubjectAliases = new Map<string, Set<string>>([
-  ['rc2', new Set(['565d5d3a', '8988fb2f', '9d9189d7'])],
-  ['rc3', new Set(['2ff452ec', '948e82bf', '23d47383', 'a2f0eb2e'])],
-]);
+const dynamicSubjectAliases = new Map<string, Set<string>>();
 
 export function registerBaselineNoiseHash(hash: string): void {
   const norm = hash.trim().toLowerCase();
   if (norm.length >= 8) {
-    BASELINE_NOISE_HASHES.add(norm);
-    BASELINE_NOISE_HASHES.add(norm.slice(0, 8));
+    baselineNoiseHashes.add(norm);
+    baselineNoiseHashes.add(norm.slice(0, 8));
+  }
+}
+
+export function registerIdentityFingerprintNoise(prismId: string): void {
+  const cleaned = prismId.trim().toLowerCase();
+  const suffix = cleaned.split('-').pop();
+  if (suffix && /^[a-f0-9]{8,16}$/.test(suffix)) {
+    registerBaselineNoiseHash(suffix);
   }
 }
 
 export function isBaselineNoiseHash(hash: string): boolean {
   const norm = hash.toLowerCase();
-  return BASELINE_NOISE_HASHES.has(norm) || BASELINE_NOISE_HASHES.has(norm.slice(0, 8));
+  return baselineNoiseHashes.has(norm) || baselineNoiseHashes.has(norm.slice(0, 8));
 }
 
 export function registerSubjectAliases(tag: string, refs: Array<string | null | undefined>): void {
@@ -164,8 +153,8 @@ export function extractReleaseTags(text: string): string[] {
 }
 
 /**
- * Single centralized subject-reference extractor used across helperPlanner,
- * workTracker, and weightRewriter. Extracts commit/tree hashes (minus baseline noise),
+ * Single centralized subject-reference extractor used across studioGeneratorPipeline,
+ * workTracker, and wholeSpaceRewriter. Extracts commit/tree hashes (minus baseline noise),
  * release candidate tags (`rc\d+`), and optional source/diff filenames.
  */
 export function extractSubjectRefs(
@@ -175,7 +164,14 @@ export function extractSubjectRefs(
   const includeFileNames = options.includeFileNames ?? true;
   const limit = options.limit ?? 6;
 
-  const hashes = [...new Set(text.match(/\b[a-f0-9]{8,64}\b/gi) ?? [])].filter(
+  // Strip prefixed Verdant protocol identifiers (evt-, thr-, env-, inv-, hinv-, hreq-, prism:, sp-)
+  // so event/thread/principal IDs are NEVER misclassified as raw git commit or tree hashes.
+  const withoutPrefixedIds = text.replace(
+    /\b(?:evt|thr|env|inv|hinv|hreq|sp)-[a-z0-9-]{4,64}\b|\bprism:[a-z0-9_-]{4,64}\b/gi,
+    ' ',
+  );
+
+  const hashes = [...new Set(withoutPrefixedIds.match(/\b[a-f0-9]{8,64}\b/gi) ?? [])].filter(
     (h) => /[a-f]/i.test(h) && /\d/.test(h) && !isBaselineNoiseHash(h),
   );
   const rcTags = extractReleaseTags(text);

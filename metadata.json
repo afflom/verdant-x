@@ -1,6 +1,6 @@
 {
   "name": "Verdant Designer-Helper Runtime",
-  "description": "Autonomous event-driven Verdant runtime container for designer-helper powered by Gemini with Verdant Assistant fallback and live read-only telemetry.",
+  "description": "Sandboxed multi-profile Verdant Studio helper runtime and pipeline observability console provisioned via VerdantUI helper join tokens.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

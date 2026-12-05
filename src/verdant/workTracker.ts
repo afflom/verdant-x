@@ -1,11 +1,11 @@
 /**
  * Autonomous Verdant Helper Work & Commitment Tracker
  *
- * Tracks every task assigned to `designer-helper` across its complete lifecycle:
+ * Tracks every task assigned to a sandboxed Verdant helper profile across its lifecycle:
  *   `queued` -> `in-progress` -> `awaiting-witness` (AS-5) -> `completed` (AS-6)
  *
  * Automatically detects when a newly decoded signed source artifact / diff unblocks
- * an open `awaiting-witness` commitment so the browser runtime autonomously wakes up
+ * an open `awaiting-witness` commitment so the profile runtime autonomously wakes up
  * and completes the assigned work without needing a human or peer reminder.
  */
 
@@ -23,11 +23,25 @@ import {
 
 const MAX_TRACKED_ITEMS = RUNTIME_LIMITS.maxTrackedWorkItems;
 
-function summarizeAssignmentTitle(body: string): string {
-  const cleaned = body
-    .replace(/@?designer[-_\s]?helper\b[:,—–-]*/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+function stripLeadingAddress(body: string, activeLabel: string): string {
+  const trimmed = body.trim();
+  const candidates = [
+    `@${activeLabel}`,
+    activeLabel,
+    `@${activeLabel.replace(/-/g, '_')}`,
+    activeLabel.replace(/-/g, '_'),
+  ].map((c) => c.toLowerCase());
+  const lower = trimmed.toLowerCase();
+  for (const prefix of candidates) {
+    if (lower.startsWith(prefix)) {
+      return trimmed.slice(prefix.length).replace(/^[\s,:;—–-]+/, '').trim();
+    }
+  }
+  return trimmed;
+}
+
+function summarizeAssignmentTitle(body: string, activeLabel = 'verdant-helper'): string {
+  const cleaned = stripLeadingAddress(body, activeLabel).replace(/\s+/g, ' ').trim();
   if (!cleaned) return 'Direct peer coordination task';
   return cleaned.length > 96 ? `${cleaned.slice(0, 93)}…` : cleaned;
 }
@@ -57,8 +71,13 @@ function witnessMatchesSubjectRefs(witness: InspectedWitness, subjectRefs: strin
   );
 }
 
-class AutonomousWorkTracker {
+export class AutonomousWorkTracker {
+  private readonly helperLabel: string;
   private items: WorkItem[] = [];
+
+  constructor(helperLabel = 'verdant-helper') {
+    this.helperLabel = helperLabel;
+  }
 
   clearForTest(): void {
     this.items = [];
@@ -97,7 +116,7 @@ class AutonomousWorkTracker {
       threadTitle: ev.threadTitle,
       sourceEventId: ev.id,
       assignedBy: ev.senderLabel,
-      title: summarizeAssignmentTitle(ev.body),
+      title: summarizeAssignmentTitle(ev.body, this.helperLabel),
       capabilities,
       subjectRefs,
       status: 'in-progress',
@@ -128,6 +147,8 @@ class AutonomousWorkTracker {
     verdict: 'admitted' | 'rewritten' | 'refused';
     outputText: string;
     capabilities: string[];
+    awaitingWitness?: boolean;
+    missingSubjectRefs?: string[];
     witnessSha256?: string | null;
   }): WorkItem | null {
     const item = this.items.find(
@@ -141,13 +162,12 @@ class AutonomousWorkTracker {
     if (params.capabilities.length > 0) {
       item.capabilities = [...new Set([...item.capabilities, ...params.capabilities])];
     }
+    if (params.missingSubjectRefs && params.missingSubjectRefs.length > 0) {
+      item.subjectRefs = [...new Set([...item.subjectRefs, ...params.missingSubjectRefs])];
+    }
     if (params.witnessSha256) {
       item.witnessSha256 = params.witnessSha256;
     }
-
-    const isPendingWitness =
-      /\bpending\s+on\b/i.test(params.outputText) &&
-      /no\s+signed\s+source|matching\s+\S+\s+is\s+held/i.test(params.outputText);
 
     if (params.verdict === 'refused') {
       item.status = 'awaiting-witness';
@@ -155,9 +175,10 @@ class AutonomousWorkTracker {
       return item;
     }
 
-    if (isPendingWitness && item.subjectRefs.length > 0) {
+    if (params.awaitingWitness) {
       item.status = 'awaiting-witness';
-      item.outcomeSummary = `AS-5 pending on ${item.subjectRefs.join('/')}; watching IPNS for matching signed source packet.`;
+      const refLabel = item.subjectRefs.length > 0 ? item.subjectRefs.join('/') : item.sourceEventId;
+      item.outcomeSummary = `REFUSAL-AS5 pending on ${refLabel}; watching IPNS for matching signed source packet.`;
       return item;
     }
 

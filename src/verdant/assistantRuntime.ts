@@ -1,14 +1,16 @@
 import type {
   AssistantEngineStatus,
   AssistantMetrics,
+  CognitiveTraceRecord,
   DeploymentInfo,
   EngineMode,
   RoutingTier,
+  StudioCitationRef,
   ThreadEventSummary,
   VerdantTelemetrySummary,
   WakeAdmissionReceipt,
 } from '../types/container';
-import { runVerdantAssistant } from './verdantAssistant';
+import { runVerdantAssistant, type AssistantSandboxContext } from './verdantAssistant';
 
 export interface WakeExecutionInput {
   triggerKind: 'boot-self-check' | 'verdant-notification' | 'push-inbox';
@@ -18,29 +20,39 @@ export interface WakeExecutionInput {
   recentEvents: ThreadEventSummary[];
   telemetry: VerdantTelemetrySummary;
   deployment: DeploymentInfo;
+  sandbox?: AssistantSandboxContext;
 }
 
 export interface WakeExecutionResult {
   engineUsed: EngineMode;
   routingTier: RoutingTier;
   assistantIntent: string | null;
+  projectContextId: string | null;
+  projectContextName: string | null;
+  generatorId: string | null;
+  epistemicMode: 'closed-world' | 'open-world' | null;
+  factsExtracted: number;
+  citations: StudioCitationRef[];
   evidenceSources: string[];
   modelLabel: string;
   latencyMs: number;
   shouldReply: boolean;
+  awaitingWitness: boolean;
+  missingSubjectRefs: string[];
   decisionSummary: string;
   outputText: string;
   admissionReceipt: WakeAdmissionReceipt;
+  cognitiveTrace: CognitiveTraceRecord;
 }
 
 const MAX_LATENCY_SAMPLES = 100;
 
 /**
  * Pure Client-Side Verdant Assistant Runtime Engine.
- * Zero external LLMs, zero external Node processes, deterministic sub-5ms browser synthesis.
+ * Zero external LLMs, zero external Node processes, deterministic sub-5ms Studio synthesis.
  */
 export class VerdantAssistantRuntimeEngine {
-  private readonly engineName = 'Verdant Assistant (In-Browser Weights Native)';
+  private readonly engineName = 'Verdant Studio Assistant (Declarative Whole-Space Weights)';
   private state: AssistantEngineStatus['state'] = 'booting';
   private lastWakeAt: string | null = null;
   private latencySamples: number[] = [];
@@ -122,6 +134,7 @@ export class VerdantAssistantRuntimeEngine {
       recentEvents: input.recentEvents,
       telemetry: input.telemetry,
       deployment: input.deployment,
+      sandbox: input.sandbox,
     });
 
     this.state = 'active';
@@ -148,18 +161,25 @@ export class VerdantAssistantRuntimeEngine {
       engineUsed: 'verdant-assistant',
       routingTier: input.triggerKind === 'boot-self-check' ? 'tier0-gate' : input.routingTier,
       assistantIntent: out.intent,
+      projectContextId: out.projectContextId,
+      projectContextName: out.projectContextName,
+      generatorId: out.generatorId,
+      epistemicMode: out.epistemicMode,
+      factsExtracted: out.factsExtracted,
+      citations: out.citations,
       evidenceSources: out.evidenceSources,
       modelLabel:
         input.triggerKind === 'boot-self-check'
-          ? 'Verdant Assistant · Boot Audit'
-          : input.routingTier === 'weights-deep'
-            ? 'Verdant Assistant · Deep Weights'
-            : 'Verdant Assistant · Fast Weights',
+          ? 'Studio Ratchet · Boot Audit'
+          : `${out.projectContextName} · ${out.generatorId}`,
       latencyMs: out.latencyMs,
       shouldReply: out.shouldReply,
+      awaitingWitness: out.awaitingWitness,
+      missingSubjectRefs: out.missingSubjectRefs,
       decisionSummary: out.decisionSummary,
       outputText: out.outputText,
       admissionReceipt: out.admissionReceipt,
+      cognitiveTrace: out.cognitiveTrace,
     };
   }
 }
