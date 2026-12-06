@@ -415,7 +415,11 @@ export class SandboxedProfileRuntime {
       );
     }
 
-    await runtime.persistState();
+    // Saving is best effort: a browser that stalls or refuses storage must not hold the join.
+    await Promise.race([
+      runtime.persistState().catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 4_000)),
+    ]);
 
     if (options.autoStartPolling !== false) {
       runtime.startPolling();

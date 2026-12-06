@@ -127,7 +127,7 @@ class ProfileRegistryStorage {
         const tx = this.db!.transaction(REGISTRY_STORE, 'readwrite');
         tx.objectStore(REGISTRY_STORE).put(this.memIds, REGISTRY_IDS_KEY);
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
       });
     } catch {
       // non-fatal
@@ -210,7 +210,10 @@ export class ProfileSandboxManager {
     });
 
     this.profiles.set(runtime.profileId, runtime);
-    await this.registry.saveProfileIds([...this.profiles.keys()]);
+    await Promise.race([
+      this.registry.saveProfileIds([...this.profiles.keys()]),
+      new Promise<void>((resolve) => setTimeout(resolve, 3_000)),
+    ]);
     this.invalidateAndEmit();
 
     const wf = wholeSpaceRewriter.getStatus();

@@ -371,7 +371,7 @@ export class VerdantClientStore {
         const tx = this.db!.transaction(STORE_KV, 'readwrite');
         tx.objectStore(STORE_KV).put(value, key);
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
       });
     } catch {
       // non-fatal write error
@@ -414,7 +414,7 @@ export class VerdantClientStore {
         const tx = this.db!.transaction(STORE_IPNS_PARTS, 'readwrite');
         tx.objectStore(STORE_IPNS_PARTS).put(rawBytes, ipnsName);
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
       });
     } catch {
       // ignore quota/write error
@@ -457,7 +457,7 @@ export class VerdantClientStore {
         const tx = this.db!.transaction(STORE_PEERS, 'readwrite');
         tx.objectStore(STORE_PEERS).put(peer);
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
       });
     } catch {
       // ignore
@@ -477,7 +477,7 @@ export class VerdantClientStore {
         const tx = this.db!.transaction(STORE_EVENTS, 'readwrite');
         tx.objectStore(STORE_EVENTS).put(ev);
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
       });
     } catch {
       // ignore

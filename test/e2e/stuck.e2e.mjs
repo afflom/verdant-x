@@ -62,6 +62,30 @@ try {
   await page.click('button[type=submit]');
   check('same link again replaces it and delivers', await until(async () => /Pending Approval|Awaiting Human Approval/i.test(await body()) && /1 Sandboxed Profile/i.test(await body()), 60000));
 } catch (e) { check(`ran to completion: ${e}`, false); }
+// Storage that stalls or aborts every write must not hold the join either.
+{
+  const ctx2 = await browser.newContext();
+  await ctx2.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...a) {
+      const r = put.apply(this, a);
+      try { this.transaction.abort(); } catch { /* already finished */ }
+      return r;
+    };
+  });
+  await ctx2.route('**/*', (route) => {
+    const u = route.request().url();
+    if (u.startsWith('http://localhost:')) return route.continue();
+    if (!u.startsWith('https://delegated-ipfs.dev/')) return route.abort();
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    return route.fulfill({ status: route.request().method() === 'GET' ? 404 : 200, headers: cors, body: 'x' });
+  });
+  const p2 = await ctx2.newPage();
+  await p2.goto(url);
+  await p2.fill('#verdant-helper-join-token', inv.url);
+  await p2.click('button[type=submit]');
+  check('join completes although storage aborts every write', await until(async () => /Awaiting Human Approval/i.test((await p2.innerText('body'))), 30000));
+}
 await browser.close(); server.close();
 if (failures.length) { console.error(failures.join('; ')); process.exit(1); }
 console.log('All stuck-join checks passed.');
