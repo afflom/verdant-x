@@ -123,7 +123,6 @@ function makeEvent(
 function runIsolatedWake(triggerEvents: ThreadEventSummary[], recentEvents: ThreadEventSummary[] = []) {
   const store = new VerdantClientStore(`bench-mem-${Date.now().toString(36)}`);
   const projectContexts = new ProjectStudioContextPool({
-    seedDefaults: false,
     syncGlobalWeights: false,
   });
   const inspector = new ClientArtifactInspector();
@@ -1054,7 +1053,6 @@ export class IntelligenceValidationEngine {
     );
     const store = new VerdantClientStore(`probe-mem-${Date.now().toString(36)}`);
     const projectContexts = new ProjectStudioContextPool({
-      seedDefaults: false,
       syncGlobalWeights: false,
     });
     const inspector = new ClientArtifactInspector();

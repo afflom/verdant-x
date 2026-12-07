@@ -259,7 +259,7 @@ export function validateStewardGrant(input: {
       valid: false,
       refusalCode: 'REFUSAL-WILDCARD-GRANT',
       reason: 'Steward grant requires an explicit non-wildcard subject and context.',
-      citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'verdantStewardship.ts' },
+      citation: { kind: 'std', id: 'VerdantUI', detail: 'verdantStewardship.ts' },
     };
   }
   if (
@@ -270,7 +270,7 @@ export function validateStewardGrant(input: {
       valid: false,
       refusalCode: 'REFUSAL-WILDCARD-GRANT',
       reason: 'Wildcard or undeclared steward action refused by Studio.Delegation.grantKey.',
-      citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'Studio.Delegation.grantKey' },
+      citation: { kind: 'std', id: 'VerdantUI', detail: 'Studio.Delegation.grantKey' },
     };
   }
   const uniqueSigners = new Set(input.grantedBy.map((s) => s.trim()).filter(Boolean));
@@ -279,14 +279,14 @@ export function validateStewardGrant(input: {
       valid: false,
       refusalCode: 'REFUSAL-WILDCARD-GRANT',
       reason: `Threshold not met (required=${input.threshold}, collected=${uniqueSigners.size}).`,
-      citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'thresholdMet' },
+      citation: { kind: 'std', id: 'VerdantUI', detail: 'thresholdMet' },
     };
   }
   return {
     valid: true,
     refusalCode: null,
     reason: 'Valid contextual steward grant.',
-    citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'verdantStewardship.ts' },
+    citation: { kind: 'std', id: 'VerdantUI', detail: 'verdantStewardship.ts' },
   };
 }
 
@@ -681,7 +681,6 @@ export class WholeSpaceWeightRewriter implements AdmissibleWorkflowRuntime {
       reason,
       modelBundleSha256,
       weightsSha256,
-      pinnedRegisterCount: bundle.pinnedRegisters.length,
       generatorIds: bundle.generators.map((g) => g.id),
       refusalCodes: bundle.refusals.map((r) => r.code),
       projectSignatures: projects,

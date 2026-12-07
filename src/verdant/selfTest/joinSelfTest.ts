@@ -113,7 +113,7 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
     runtime = await SandboxedProfileRuntime.createFromInvite(parsed, { autoStartPolling: false, putRecord });
     const snap = () => {
       const s = profileSandboxManager.getSnapshot();
-      return runtime!.getSnapshot(s.weightsFramework, s.modelDrift);
+      return runtime!.getSnapshot(s.weightsFramework);
     };
 
     const dropPut = puts.find((p) => p.name === invite.payload.card.joinDropIpnsName);
@@ -387,6 +387,12 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
     const afterRevoke = await exchange(`@${joinReq.label} test`, THREAD);
     check('a revoked helper does not answer', afterRevoke.replies.length === 0);
 
+    // HS-3: the assistant's intelligence benchmark (fixtures) runs here, before production, never in the deployed app.
+    {
+      const { intelligenceValidator } = await import('../intelligenceValidator');
+      const rep = intelligenceValidator.runFullAssessment();
+      check('assistant intelligence benchmark passes (pre-production only)', rep.passedCases === rep.totalCases, `${rep.passedCases}/${rep.totalCases}`);
+    }
     check('router never rejected a record the app published', rejected.length === 0, rejected.join(' | '));
   } catch (err) {
     check('self-test ran to completion', false, err instanceof Error ? err.message : String(err));

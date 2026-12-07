@@ -5,7 +5,7 @@ interface TopObservabilityBarProps {
 }
 
 export function TopObservabilityBar({ snapshot }: TopObservabilityBarProps) {
-  const { profiles, weightsFramework: wf, modelDrift } = snapshot;
+  const { profiles, weightsFramework: wf } = snapshot;
   const linkedCount = profiles.filter((p) => p.approvalStatus === 'linked').length;
   const pendingCount = profiles.filter((p) => p.approvalStatus === 'pending-approval').length;
   const totalSpaces = profiles.reduce((acc, p) => acc + p.joinedSpaces.length, 0);
@@ -42,12 +42,6 @@ export function TopObservabilityBar({ snapshot }: TopObservabilityBarProps) {
           </span>
           <span className={ratchetOk ? 'whitespace-nowrap text-[#10B981]' : 'whitespace-nowrap text-[#F59E0B]'}>
             Ratchet {wf.ratchetPassed}/{wf.ratchetTotal}
-          </span>
-          <span aria-hidden="true" className="text-[#4B5563]">
-            ·
-          </span>
-          <span className="whitespace-nowrap text-[#D1D5DB]">
-            Model {modelDrift.overallStatus === 'in-sync' ? 'In Sync' : modelDrift.overallStatus}
           </span>
         </div>
       </div>

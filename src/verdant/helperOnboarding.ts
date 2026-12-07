@@ -1,7 +1,7 @@
 /**
  * Sovereign 8-Step VerdantUI Helper Onboarding & Cryptographic Revocation
  *
- * Byte-for-byte wire compatible with `afflom/VerdantUI` (`src/engine/verdantHelperOnboarding.ts`):
+ * Byte-for-byte wire compatible with VerdantUI (`src/engine/verdantHelperOnboarding.ts`):
  *  - Step 3: `parseAndVerifyHelperInviteToken` parses `#helper-invite=<b64url>` (full URL, hash,
  *    query fragment, or raw base64url token), verifies BLAKE3 canonical JSON digest, verifies
  *    ECDSA P-256 signature against `ownerPublicKeyJwk`, checks expiry, and validates `joinDropKey`.

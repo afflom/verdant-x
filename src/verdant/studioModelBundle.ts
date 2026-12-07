@@ -1,7 +1,7 @@
 /**
  * Declarative Verdant Studio & VerdantUI Authoritative Model Bundle
  *
- * Single source of truth pinned from `afflom/verdant-studio` and `afflom/VerdantUI`
+ * Single source of truth pinned from Verdant Studio and VerdantUI
  * (zero hardcoded regex switchboards, zero static person/commit ledger hacks).
  * Every construct carries an explicit `Std`, `Req`, or `Der` citation (REQ-ADMISSION)
  * and exact upstream SHA-256 register digests for live drift-check synchronization.
@@ -11,7 +11,6 @@ import type {
   DataClassification,
   PrismAudience,
   PrismDomain,
-  RegisterDriftEntry,
   StewardAction,
   StudioCitationRef,
 } from '../types/container';
@@ -93,186 +92,88 @@ export interface RoutingSignalSpec {
   readonly citation: StudioCitationRef;
 }
 
-export interface PinnedUpstreamRegister {
-  readonly id: string;
-  readonly repo: 'afflom/verdant-studio' | 'afflom/VerdantUI';
-  readonly path: string;
-  readonly pinnedSha256: string;
-  readonly pinnedBytes: number;
-}
-
-/**
- * Exact SHA-256 pins captured directly from `afflom/verdant-studio` and `afflom/VerdantUI` `main`.
- * Live drift checks compare upstream SHA-256s against these exact pins.
- */
-export const PINNED_UPSTREAM_REGISTERS: readonly PinnedUpstreamRegister[] = [
-  {
-    id: 'vs-requirements',
-    repo: 'afflom/verdant-studio',
-    path: 'model/requirements.json',
-    pinnedSha256: '6b40fed14414f92e03dfee4b5582729b8bd3207cc8a54cdcec9b3bdf47b28d9b',
-    pinnedBytes: 17595,
-  },
-  {
-    id: 'vs-strata',
-    repo: 'afflom/verdant-studio',
-    path: 'model/strata.json',
-    pinnedSha256: 'e61bc085f4f0f827ac747102d0706453ee051b587580e5b0d8de4a03f3bd6261',
-    pinnedBytes: 70424,
-  },
-  {
-    id: 'vs-owner-decisions',
-    repo: 'afflom/verdant-studio',
-    path: 'model/owner-decisions.json',
-    pinnedSha256: 'a685bc76745a6a2254d447a5cf1bfd332a555b02bcbab6c0761961a6bf850e25',
-    pinnedBytes: 17071,
-  },
-  {
-    id: 'vs-mcp-tools',
-    repo: 'afflom/verdant-studio',
-    path: 'surface/mcp-tools.json',
-    pinnedSha256: '979823ccac1716a4650169ef8313adb4e882dbe5ab74c7ae05f45c182cbad3f4',
-    pinnedBytes: 7262,
-  },
-  {
-    id: 'vs-mcp-resources',
-    repo: 'afflom/verdant-studio',
-    path: 'surface/mcp-resources.json',
-    pinnedSha256: 'bbab0ece88d5fade62bf3064c2358e57c60cbabb5cdc9dad28fe80133fbf6683',
-    pinnedBytes: 3260,
-  },
-  {
-    id: 'vui-agents',
-    repo: 'afflom/VerdantUI',
-    path: 'AGENTS.md',
-    pinnedSha256: 'f71db97519598b710ab7ceda8e87c130aba4a77240f86344c624cf88b33b3f8a',
-    pinnedBytes: 5571,
-  },
-  {
-    id: 'vui-conformance',
-    repo: 'afflom/VerdantUI',
-    path: 'CONFORMANCE.md',
-    pinnedSha256: 'db171c5036b3767b630f3f7deb36c5332d5618f5cf3b981337c8f6b767e3a02b',
-    pinnedBytes: 20685,
-  },
-  {
-    id: 'vui-contributor-lex',
-    repo: 'afflom/VerdantUI',
-    path: 'app/src/VerdantUI/Contributor.lex.tex',
-    pinnedSha256: 'c97213fc5972176b53f18bc178bfc572a0ad080b79a7093d30397d120e5a7304',
-    pinnedBytes: 5935,
-  },
-  {
-    id: 'vui-grants-lex',
-    repo: 'afflom/VerdantUI',
-    path: 'app/src/VerdantUI/Grants.lex.tex',
-    pinnedSha256: '3826ad40cf3319ae80a0ea99816811ca532a1ed5f6380b4e001846d733d1afb2',
-    pinnedBytes: 9119,
-  },
-  {
-    id: 'vui-stewardship',
-    repo: 'afflom/VerdantUI',
-    path: 'src/engine/verdantStewardship.ts',
-    pinnedSha256: 'ef037c6a2f8e36ea03612bbe7d5ab7061bd15c25764d44707cee6532a67a8b01',
-    pinnedBytes: 15164,
-  },
-  {
-    id: 'vui-space-proposals',
-    repo: 'afflom/VerdantUI',
-    path: 'src/engine/verdantSpaceProposals.ts',
-    pinnedSha256: '5a282f66bbc4d7715532853ec8afa99ae0eb5c536e040cef2ec05f35da7595fc',
-    pinnedBytes: 30432,
-  },
-  {
-    id: 'vui-standards-router',
-    repo: 'afflom/VerdantUI',
-    path: 'src/engine/verdantStandardsRouter.ts',
-    pinnedSha256: 'bb852645cde0ae8299b7138ef67bed97e113b169702dd823a7accc0abf2e3186',
-    pinnedBytes: 49946,
-  },
-] as const;
 
 export const STUDIO_REQUIREMENTS: readonly StudioRequirementEntry[] = [
   {
     id: 'REQ-GOAL',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'identity',
     statement: 'Verdant Studio is a Lifecycle Management model built in Prism applying its own lifecycle model to itself.',
     citation: { kind: 'req', id: 'REQ-GOAL' },
   },
   {
     id: 'REQ-SETTLEMENT',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'constraint',
     statement: 'First rule settles a question: implement applicable standard, reuse Prism/Verdant pattern unchanged, or prove canonical schema locally.',
     citation: { kind: 'req', id: 'REQ-SETTLEMENT' },
   },
   {
     id: 'REQ-MECHANICAL',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'constraint',
     statement: 'All work goes through the declared model and repository API; machine-readable outputs are generated deterministically.',
     citation: { kind: 'req', id: 'REQ-MECHANICAL' },
   },
   {
     id: 'REQ-ADMISSION',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'constraint',
     statement: 'Every construct enters only with one citation: Std, Req, or Der (D12).',
     citation: { kind: 'req', id: 'REQ-ADMISSION' },
   },
   {
     id: 'REQ-D4',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'constraint',
     statement: 'Conform to uor/template-contract/2 (R1-R6, single source of truth, typed refusals).',
     citation: { kind: 'req', id: 'REQ-D4' },
   },
   {
     id: 'REQ-D6',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'constraint',
     statement: 'The model comes first; a part or standard is served only when relevant and verified.',
     citation: { kind: 'req', id: 'REQ-D6' },
   },
   {
     id: 'REQ-D7',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'constraint',
     statement: 'Admitted ratchet checks execute inside the runtime and prove defect rejection.',
     citation: { kind: 'req', id: 'REQ-D7' },
   },
   {
     id: 'REQ-D10',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'refinement',
     statement: 'Stakeholders are W3C PROV-O producers and consumers; requirements have one origin: identity, refinement, or constraint.',
     citation: { kind: 'req', id: 'REQ-D10' },
   },
   {
     id: 'REQ-D11',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'refinement',
     statement: 'Models cross-classify each other; relevance and differentiation are computed from cross-classification weights.',
     citation: { kind: 'req', id: 'REQ-D11' },
   },
   {
     id: 'REQ-CONTENT-BOUNDARY',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'constraint',
     statement: 'Studio platform logic is strictly differentiated from each managed project context and stream payload.',
     citation: { kind: 'req', id: 'REQ-CONTENT-BOUNDARY' },
   },
   {
     id: 'REQ-SELF-HEALING',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'refinement',
     statement: 'When an operation fails, record its exact refusal and broken requirement, retain last known-good state, and derive a repair agenda verified by a regression vector.',
     citation: { kind: 'req', id: 'REQ-SELF-HEALING' },
   },
   {
     id: 'REQ-PRISM-GENERATION',
-    stakeholder: 'afflom',
+    stakeholder: 'owner',
     origin: 'identity',
     statement: 'Each project context specifies a Prism Declaration whose Studio generators coherently synthesize all required facets with declared media types.',
     citation: { kind: 'req', id: 'REQ-PRISM-GENERATION' },
@@ -396,7 +297,7 @@ export const STUDIO_STANDARDS_CATALOG: readonly StudioStandardSpec[] = [
     title: 'VerdantUI Contextual Stewardship & Space Proposal Contract',
     tier: 'domain-pack',
     facet: 'operations',
-    citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'verdantStewardship+SpaceProposals' },
+    citation: { kind: 'std', id: 'VerdantUI', detail: 'verdantStewardship+SpaceProposals' },
     appliesWhen: { domains: ['enterprise-ops', 'general'] },
     exclusionRationale: 'Excluded because project domain does not operate a VerdantUI Space.',
   },
@@ -405,7 +306,7 @@ export const STUDIO_STANDARDS_CATALOG: readonly StudioStandardSpec[] = [
     title: 'Verdant Studio Multimedia & Game Lifecycle Pack',
     tier: 'domain-pack',
     facet: 'domain',
-    citation: { kind: 'std', id: 'afflom/verdant-studio', detail: 'REQ-PRISM-GENERATION' },
+    citation: { kind: 'std', id: 'Verdant Studio', detail: 'REQ-PRISM-GENERATION' },
     appliesWhen: { domains: ['games-media'] },
     exclusionRationale: 'Excluded because project domain is not games-media.',
   },
@@ -446,7 +347,7 @@ export const STUDIO_GENERATORS: readonly StudioGeneratorSpec[] = [
     ],
     outputMediaType: 'application/vnd.verdant.governance-audit+text',
     summary: 'Folds signed Space proposal and contextual stewardship state machines without trusting unverified claims.',
-    citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'verdantSpaceProposals.ts' },
+    citation: { kind: 'std', id: 'VerdantUI', detail: 'verdantSpaceProposals.ts' },
   },
   {
     id: 'gen-artifact-witness',
@@ -558,7 +459,7 @@ export const REFUSAL_REGISTRY: readonly RefusalSpec[] = [
     code: 'REFUSAL-WILDCARD-GRANT',
     name: 'WILDCARD_OR_UNMET_THRESHOLD',
     description: 'Steward grant uses wildcard action or collected signatures fail thresholdMet (1 <= threshold <= collected).',
-    citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'verdantStewardship.ts' },
+    citation: { kind: 'std', id: 'VerdantUI', detail: 'verdantStewardship.ts' },
   },
   {
     code: 'REFUSAL-UNADMITTED-CONSTRUCT',
@@ -1040,7 +941,7 @@ export const DECLARATIVE_CODE_REVIEW_CONTRACTS: readonly CodeReviewContractSpec[
         description: 'Async stale-generation or abort guard present',
         predicateKind: 'require-any-token-group',
         tokenGroups: [['generation.current'], ['generationRef.current'], ['getContextGeneration'], ['AbortController']],
-        citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'async-generation-guard' },
+        citation: { kind: 'std', id: 'VerdantUI', detail: 'async-generation-guard' },
       },
       {
         id: 'identity-or-signature-guard',
@@ -1052,7 +953,7 @@ export const DECLARATIVE_CODE_REVIEW_CONTRACTS: readonly CodeReviewContractSpec[
           ['principalId', '!=='],
           ['crypto.subtle.verify'],
         ],
-        citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'principal-verification' },
+        citation: { kind: 'std', id: 'VerdantUI', detail: 'principal-verification' },
       },
     ],
     citation: { kind: 'std', id: 'OWASP-ASVS-5.0.0' },
@@ -1072,7 +973,7 @@ export const DECLARATIVE_CODE_REVIEW_CONTRACTS: readonly CodeReviewContractSpec[
         description: 'Native disabled guard bound to eligibility/session/request readiness',
         predicateKind: 'require-all-token-groups',
         tokenGroups: [['disabled={'], ['!eligible', '!shown', '!signingRequest', '!session']],
-        citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'release-signing-disabled-guard' },
+        citation: { kind: 'std', id: 'VerdantUI', detail: 'release-signing-disabled-guard' },
       },
       {
         id: 'shown-request-binding',
@@ -1083,7 +984,7 @@ export const DECLARATIVE_CODE_REVIEW_CONTRACTS: readonly CodeReviewContractSpec[
           ['shown.id', 'signHumanReleaseRequest'],
           ['shownSigningRequestId', 'signingRequestId'],
         ],
-        citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'release-signing-request-binding' },
+        citation: { kind: 'std', id: 'VerdantUI', detail: 'release-signing-request-binding' },
       },
       {
         id: 'refresh-control-present',
@@ -1091,17 +992,16 @@ export const DECLARATIVE_CODE_REVIEW_CONTRACTS: readonly CodeReviewContractSpec[
         description: 'Explicit refresh control for issuer signing request',
         predicateKind: 'require-any-token-group',
         tokenGroups: [['Check issuer request'], ['Refresh signing request'], ['setRefresh(']],
-        citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'release-signing-refresh' },
+        citation: { kind: 'std', id: 'VerdantUI', detail: 'release-signing-refresh' },
       },
     ],
-    citation: { kind: 'std', id: 'afflom/VerdantUI', detail: 'verdantSpaceProposals.ts' },
+    citation: { kind: 'std', id: 'VerdantUI', detail: 'verdantSpaceProposals.ts' },
   },
 ] as const;
 
 export interface StudioModelBundle {
   readonly schema: typeof STUDIO_MODEL_BUNDLE_SCHEMA;
   readonly templateContract: typeof TEMPLATE_CONTRACT;
-  readonly pinnedRegisters: readonly PinnedUpstreamRegister[];
   readonly requirements: readonly StudioRequirementEntry[];
   readonly universalRules: readonly UniversalRuleSpec[];
   readonly standards: readonly StudioStandardSpec[];
@@ -1120,7 +1020,6 @@ export interface StudioModelBundle {
 export const AUTHORITATIVE_STUDIO_MODEL_BUNDLE: StudioModelBundle = {
   schema: STUDIO_MODEL_BUNDLE_SCHEMA,
   templateContract: TEMPLATE_CONTRACT,
-  pinnedRegisters: PINNED_UPSTREAM_REGISTERS,
   requirements: STUDIO_REQUIREMENTS,
   universalRules: UNIVERSAL_CONTRACT_RULES,
   standards: STUDIO_STANDARDS_CATALOG,
@@ -1136,15 +1035,3 @@ export const AUTHORITATIVE_STUDIO_MODEL_BUNDLE: StudioModelBundle = {
   verdantUiModel: VERDANTUI_MODEL,
 };
 
-export function createInitialDriftEntries(): RegisterDriftEntry[] {
-  return PINNED_UPSTREAM_REGISTERS.map((r) => ({
-    id: r.id,
-    repo: r.repo,
-    path: r.path,
-    pinnedSha256: r.pinnedSha256,
-    pinnedBytes: r.pinnedBytes,
-    upstreamSha256: null,
-    upstreamBytes: null,
-    status: 'unchecked',
-  }));
-}

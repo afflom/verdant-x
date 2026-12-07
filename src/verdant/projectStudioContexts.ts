@@ -73,80 +73,16 @@ function selectActiveOrgans(domain: PrismDomain, usesLocalAi: boolean): string[]
 }
 
 export interface ProjectStudioContextPoolOptions {
-  seedDefaults?: boolean;
   syncGlobalWeights?: boolean;
 }
 
 export class ProjectStudioContextPool {
   private contexts = new Map<string, ProjectStudioContext>();
-  private initialized = false;
   private readonly syncGlobalWeights: boolean;
 
   constructor(options?: ProjectStudioContextPoolOptions) {
     this.syncGlobalWeights = options?.syncGlobalWeights ?? true;
-    if (options?.seedDefaults !== false) {
-      this.ensureDefaultContexts();
-    } else {
-      this.initialized = true;
-    }
-  }
-
-  private ensureDefaultContexts(): void {
-    if (this.initialized) return;
-    this.initialized = true;
-
-    this.registerContextInternal(
-      {
-        name: 'VerdantUI',
-        purpose: 'VerdantUI Space governance, contextual stewardship, patch verification, and helper release participation (afflom/VerdantUI).',
-        domain: 'enterprise-ops',
-        audience: 'team',
-        dataClassification: 'operational',
-        usesLocalAi: true,
-        involvesPayments: false,
-        boundKeywords: [
-          'verdantui',
-          'verdant',
-          'releases',
-          'steward',
-          'space-proposal',
-          'prism',
-          'networking',
-          'helper',
-          'push',
-          'mailbox',
-        ],
-        origin: 'seeded',
-      },
-      false,
-    );
-
-    this.registerContextInternal(
-      {
-        name: 'Verdant Studio',
-        purpose: 'Declarative Prism Lifecycle Management model, generators, standards applicability, and self-healing ratchet verification (afflom/verdant-studio).',
-        domain: 'games-media',
-        audience: 'team',
-        dataClassification: 'operational',
-        usesLocalAi: true,
-        involvesPayments: false,
-        boundKeywords: [
-          'verdant-studio',
-          'verdant studio',
-          'declaration',
-          'ratchet',
-          'lexlean',
-          'strata',
-          'holo',
-          'prism-code',
-          'generator',
-        ],
-        origin: 'seeded',
-      },
-      false,
-    );
-
-    this.syncWeightSpace('seed-project-contexts');
+    // HS-2: no project exists until the helper is added to a Space or thread.
   }
 
   hydrate(saved?: ProjectStudioContext[]): void {
@@ -579,6 +515,5 @@ export class ProjectStudioContextPool {
 }
 
 export const projectStudioContexts = new ProjectStudioContextPool({
-  seedDefaults: false,
   syncGlobalWeights: false,
 });

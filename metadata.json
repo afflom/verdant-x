@@ -1,6 +1,0 @@
-{
-  "name": "Verdant Designer-Helper Runtime",
-  "description": "Sandboxed multi-profile Verdant Studio helper runtime and pipeline observability console provisioned via VerdantUI helper join tokens.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

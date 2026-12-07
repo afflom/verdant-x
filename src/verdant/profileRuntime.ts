@@ -22,7 +22,6 @@ import type {
   HelperProfileSnapshot,
   JoinedSpaceSummary,
   JoinedThreadSummary,
-  ModelDriftReport,
   PeerSyncSummary,
   ThreadEventSummary,
   TransportCommSnapshot,
@@ -34,7 +33,6 @@ import type {
 } from '../types/container';
 import { ClientArtifactInspector, type InspectedWitness } from './artifactInspector';
 import { VerdantAssistantRuntimeEngine } from './assistantRuntime';
-import { buildDeliveryRollup } from './deliveryRollup';
 import {
   createSignedHelperJoinRequest,
   HELPER_AUTHORIZATION_SCHEMA,
@@ -320,7 +318,6 @@ export class SandboxedProfileRuntime {
     this.workTracker = new AutonomousWorkTracker(params.keys.label);
     this.inspector = new ClientArtifactInspector();
     this.projectContexts = new ProjectStudioContextPool({
-      seedDefaults: false,
       syncGlobalWeights: false,
     });
     this.refiner = new TelemetrySelfRefiner();
@@ -1917,7 +1914,6 @@ export class SandboxedProfileRuntime {
 
   getSnapshot(
     weightsFramework: WeightsFrameworkStatus,
-    modelDrift: ModelDriftReport,
   ): HelperProfileSnapshot {
     const projectContexts = this.projectContexts.getAll();
     const workTracker = this.workTracker.getSummary();
@@ -1963,18 +1959,6 @@ export class SandboxedProfileRuntime {
       profileAnnouncedAt: this.createdAt,
     };
 
-    const rollup = buildDeliveryRollup({
-      helperLabel: this.keys.label,
-      projectContexts,
-      workTracker,
-      verifiedWitnesses,
-      wakes: this.wakes,
-      recentEvents,
-      peers,
-      weightsFramework,
-      modelDrift,
-      transportComm,
-    });
 
     return {
       profileId: this.profileId,
@@ -2000,9 +1984,6 @@ export class SandboxedProfileRuntime {
       joinedSpaces: [...this.spacesById.values()],
       joinedThreads: [...this.threadsById.values()],
       projectContexts,
-      deliveryOverview: rollup.deliveryOverview,
-      projectRollups: rollup.projectRollups,
-      releasePipeline: rollup.releasePipeline,
       peers,
       workTracker,
       verifiedWitnesses,

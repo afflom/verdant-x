@@ -86,27 +86,6 @@ export interface PlantedDefectResult {
   durationMs: number;
 }
 
-export interface RegisterDriftEntry {
-  id: string;
-  repo: 'afflom/verdant-studio' | 'afflom/VerdantUI';
-  path: string;
-  pinnedSha256: string;
-  pinnedBytes: number;
-  upstreamSha256: string | null;
-  upstreamBytes: number | null;
-  status: 'in-sync' | 'drifted' | 'unreachable' | 'unchecked';
-}
-
-export interface ModelDriftReport {
-  checkedAt: string | null;
-  checking: boolean;
-  overallStatus: 'unchecked' | 'in-sync' | 'drifted' | 'error';
-  inSyncCount: number;
-  driftedCount: number;
-  unreachableCount: number;
-  entries: RegisterDriftEntry[];
-  errorMessage?: string | null;
-}
 
 export interface SelfHealingRecord {
   id: string;
@@ -225,7 +204,7 @@ export interface ProjectStudioContext {
   projectId: string;
   slug: string;
   name: string;
-  origin: 'seeded' | 'discovered' | 'operator-created';
+  origin: 'discovered' | 'operator-created';
   declarationSchema: 'verdant-studio/declaration/2';
   purpose: string;
   domain: PrismDomain;
@@ -639,11 +618,7 @@ export interface ContainerSnapshot {
   automation: AutomationHealth;
   stability: ContainerStabilityMetrics;
   weightsFramework: WeightsFrameworkStatus;
-  modelDrift: ModelDriftReport;
   projectContexts: ProjectStudioContext[];
-  deliveryOverview: TeamMissionOverview;
-  projectRollups: ProjectDeliveryRollup[];
-  releasePipeline: ReleaseRollupItem[];
   peers: PeerSyncSummary[];
   workTracker: WorkTrackerSummary;
   selfRefinement: SelfRefinementSummary;
@@ -722,9 +697,6 @@ export interface HelperProfileSnapshot {
   joinedSpaces: JoinedSpaceSummary[];
   joinedThreads: JoinedThreadSummary[];
   projectContexts: ProjectStudioContext[];
-  deliveryOverview: TeamMissionOverview;
-  projectRollups: ProjectDeliveryRollup[];
-  releasePipeline: ReleaseRollupItem[];
   peers: PeerSyncSummary[];
   workTracker: WorkTrackerSummary;
   verifiedWitnesses: WitnessSummary[];
@@ -863,8 +835,6 @@ export interface MultiProfileAppSnapshot {
   generatedAt: string;
   snapshotVersion: number;
   weightsFramework: WeightsFrameworkStatus;
-  modelDrift: ModelDriftReport;
-  intelligenceAssessment: IntelligenceAssessmentReport;
   profiles: HelperProfileSnapshot[];
 }
 

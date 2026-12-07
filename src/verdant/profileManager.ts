@@ -9,19 +9,16 @@
 
 import type {
   HelperProfileSnapshot,
-  ModelDriftReport,
   MultiProfileAppSnapshot,
 } from '../types/container';
 import {
   parseAndVerifyHelperInviteToken,
   type ParseHelperInviteResult,
 } from './helperOnboarding';
-import { intelligenceValidator } from './intelligenceValidator';
 import {
   SandboxedProfileRuntime,
   type SandboxedProfileOptions,
 } from './profileRuntime';
-import { PINNED_UPSTREAM_REGISTERS } from './studioModelBundle';
 import { wholeSpaceRewriter } from './wholeSpaceRewriter';
 
 const REGISTRY_DB_NAME = 'verdant-helper-profile-registry-v1';
@@ -30,29 +27,6 @@ const REGISTRY_IDS_KEY = 'profile_ids_v1';
 
 type SnapshotListener = (snapshot: MultiProfileAppSnapshot) => void;
 
-function buildUncheckedDriftReport(): ModelDriftReport {
-  return {
-    checkedAt: null,
-    checking: false,
-    overallStatus: 'unchecked',
-    inSyncCount: 0,
-    driftedCount: 0,
-    unreachableCount: 0,
-    entries: PINNED_UPSTREAM_REGISTERS.map((r) => ({
-      id: r.id,
-      repo: r.repo,
-      path: r.path,
-      pinnedSha256: r.pinnedSha256,
-      pinnedBytes: r.pinnedBytes,
-      upstreamSha256: null,
-      upstreamBytes: null,
-      status: 'unchecked',
-    })),
-    // GitHub is a mirror, never a source: the pins are held but not compared until a Verdant-hosted
-    // source of these registers is reachable from a browser.
-    errorMessage: 'Pins held, not compared: no Verdant-hosted source for these registers is reachable from a browser yet.',
-  };
-}
 
 const LOCAL_IDS_KEY = 'verdant-x:profile-ids:v1';
 function readLocalIds(): string[] {
@@ -184,7 +158,6 @@ export class ProfileSandboxManager {
 
   private started = false;
   private snapshotVersion = 0;
-  private modelDrift: ModelDriftReport = buildUncheckedDriftReport();
   private cachedSnapshot: MultiProfileAppSnapshot | null = null;
 
   async start(): Promise<void> {
@@ -195,8 +168,6 @@ export class ProfileSandboxManager {
 
     // 1. Run shared read-only Verdant Studio whole-space qualification & 8-proof ratchet
     await wholeSpaceRewriter.runFullQualification();
-    // 1b. Run authoritative 6-facet intelligence validation & verified self-enhancement loop
-    intelligenceValidator.runBootAssessmentAndEnhancement();
     this.invalidateAndEmit();
 
     // 2. Resume any previously provisioned sandboxed profiles (starts EMPTY on cold boot!)
@@ -259,7 +230,7 @@ export class ProfileSandboxManager {
     const wf = wholeSpaceRewriter.getStatus();
     return {
       ok: true,
-      profile: runtime.getSnapshot(wf, this.modelDrift),
+      profile: runtime.getSnapshot(wf),
     };
   }
 
@@ -271,15 +242,13 @@ export class ProfileSandboxManager {
     if (!this.cachedSnapshot) {
       const wf = wholeSpaceRewriter.getStatus();
       const profileSnapshots = [...this.profiles.values()]
-        .map((p) => p.getSnapshot(wf, this.modelDrift))
+        .map((p) => p.getSnapshot(wf))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
       this.cachedSnapshot = {
         generatedAt: new Date().toISOString(),
         snapshotVersion: this.snapshotVersion,
         weightsFramework: wf,
-        modelDrift: this.modelDrift,
-        intelligenceAssessment: intelligenceValidator.getLatestReport(),
         profiles: profileSnapshots,
       };
     }

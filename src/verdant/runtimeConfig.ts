@@ -7,7 +7,7 @@
  */
 
 export const RUNTIME_META = {
-  appName: 'Verdant Designer-Helper Runtime',
+  appName: 'verdant-x',
   containerVersion: '0.4.0',
   verdantProtocolVersion: '0.18.32',
   serviceName: 'verdant-client-runtime',

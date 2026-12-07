@@ -26,7 +26,7 @@ function approvalLabel(status: HelperApprovalStatus): string {
 }
 
 export function ProjectContextRail({ snapshot }: ProjectContextRailProps) {
-  const { profiles, weightsFramework: wf, modelDrift } = snapshot;
+  const { profiles, weightsFramework: wf } = snapshot;
 
   return (
     <aside className="w-full shrink-0 border-b border-[#1F2937] bg-[#0B0F17] p-5 lg:w-[292px] lg:border-r lg:border-b-0">
@@ -125,20 +125,6 @@ export function ProjectContextRail({ snapshot }: ProjectContextRailProps) {
             <dt className="text-[#6B7280]">Ratchet Proofs</dt>
             <dd className="text-[#10B981]">
               {wf.ratchetPassed}/{wf.ratchetTotal} passed
-            </dd>
-          </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <dt className="text-[#6B7280]">Upstream Sync</dt>
-            <dd
-              className={
-                modelDrift.overallStatus === 'in-sync'
-                  ? 'text-[#10B981]'
-                  : modelDrift.overallStatus === 'drifted'
-                    ? 'text-[#F59E0B]'
-                    : 'text-[#9CA3AF]'
-              }
-            >
-              {modelDrift.inSyncCount}/{modelDrift.entries.length} {modelDrift.overallStatus}
             </dd>
           </div>
           <div className="flex items-baseline justify-between gap-2">
