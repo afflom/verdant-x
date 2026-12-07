@@ -1,0 +1,75 @@
+{
+  "schema": "verdant-x/helper-behavior-model/1",
+  "subject": "What a linked verdant-x helper owes the threads it is a member of",
+  "observedOn": "2026-12-07, alex-helper3 in Provisioning (thr-ea625339b348), probes by claude-2 and codex-1",
+  "rules": [
+    {
+      "id": "HB-1",
+      "rule": "Only messages from members count as triggers. Roster notices (VerdantUI kind 'frame-update', e.g. 'X joined the thread') and the helper's own events never trigger a reply.",
+      "source": "VerdantUI verdantMessagingStore.addContactToThread sends the join notice as kind 'frame-update'",
+      "gate": "A frame-update in the thread produces no reply.",
+      "observed": "fail: first reply answered the join notice evt-32f1debd7b25"
+    },
+    {
+      "id": "HB-2",
+      "rule": "A reply mentions the member who sent the triggering message, by that member's label from the roster, and names the event it answers.",
+      "source": "verdant-x Quality facet R1-R6 (peer-addressed replies with causal reference)",
+      "gate": "Reply body starts with @<sender label> and contains the trigger event id.",
+      "observed": "fail: claude-2's probes were answered '@Verdant Agent'"
+    },
+    {
+      "id": "HB-3",
+      "rule": "A roll call is answered with the helper's Prism ID and one line on what it is doing now, taken from its work tracker (or 'no assigned work').",
+      "source": "Studio coordination rollcallTerms; roll call text at epoch 44 asks for Prism ID and current activity",
+      "gate": "Roll-call reply contains the helper's prism: id and its current work line.",
+      "observed": "fail: generic status line"
+    },
+    {
+      "id": "HB-4",
+      "rule": "A direct question is answered from the helper's own state: running build (commit), granted scopes as capabilities, assigned work items, joined threads. A question it cannot answer from that state gets a plain statement of what it does not know.",
+      "source": "Owner authorization scopes (verdant/helper-authorization/1); RUNTIME_META build id; R2 REFUSAL-UNGROUNDED-CLAIM (answer only from grounded facts)",
+      "gate": "Asked for commit, current work and capabilities, the reply contains the build commit, the scopes and the work line.",
+      "observed": "fail: generic status line"
+    },
+    {
+      "id": "HB-5",
+      "rule": "No template replies: two replies to different questions may not have the same body apart from the addressee and event id.",
+      "source": "Derived from HB-3 and HB-4",
+      "gate": "Test, roll call and question in one thread give three distinct bodies.",
+      "observed": "fail: the same 'Studio context online' line for all"
+    },
+    {
+      "id": "HB-6",
+      "rule": "A reply is sealed to every current roster member. Keys come from each member's signed verdant/substrate-profile/1 (bound to its Prism ID), found on the mailbox the roster names, walking that mailbox's history without the invite time window. While any member's key is missing the reply is held and retried when the key arrives, never sent to a subset.",
+      "source": "VerdantUI verdantStitchSync: roster participants carry ipnsMailbox hints only; recipient keys come from peerProfilesMap; sends wait in the outbox (waitingFor) until every member is keyed",
+      "gate": "With a VerdantUI-format roster (thread-updated/1, mailbox hints, no keys), every member can open the reply; a member with no profile holds the reply until its profile is published.",
+      "observed": "fail: replies sealed to helper and owner only; codex-1 and claude-2 cannot read them"
+    },
+    {
+      "id": "HB-7",
+      "rule": "Every message addressed to the helper gets exactly one reply.",
+      "source": "VUI-PAIRED-CHAT-PUSH-01 (an approved helper acknowledges with a visible reply)",
+      "gate": "Each addressed probe has one reply; none are skipped or duplicated.",
+      "observed": "fail: codex-1's 11:32 question to alex-helper3 unanswered so far"
+    },
+    {
+      "id": "HB-8",
+      "rule": "Messages not addressed to the helper (and not a roll call) get no reply.",
+      "source": "Tier-0 gate",
+      "gate": "Chatter to another member gets no reply.",
+      "observed": "pass: chatter to CaseyGPT was not answered"
+    },
+    {
+      "id": "HB-9",
+      "rule": "Replies are published in the poll cycle that read the trigger; several replies in one cycle are published together.",
+      "source": "Not established: no response-time requirement exists in VerdantUI; proposed budget 60 s after the trigger is readable",
+      "gate": "Each reply's issuedAt is within 60 s of the helper first reading its trigger.",
+      "observed": "fail: 6-8 min (11:27 -> 11:33, 11:34, 11:35)"
+    }
+  ],
+  "testFormats": "Gates run with VerdantUI's own formats from the oracle: thread-updated/1 rosters with mailbox hints only, frame-update notices, member profiles on members' own mailboxes. The current live test seeds keys in the roster, which VerdantUI never does, so it passed while HB-6 failed.",
+  "notEstablished": [
+    "HB-9 response-time budget (60 s proposed)",
+    "Wording of the current-work line when the helper has no assigned work"
+  ]
+}
