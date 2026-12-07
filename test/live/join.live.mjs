@@ -1,9 +1,12 @@
 /**
- * Pre-production live check: the production build (dist/) joins through its GUI form against the real
- * public Delegated Routing router, with VerdantUI's own code (the oracle) as the owner. Covers invite,
- * join request, approval, sealed thread, signed message and the signed encrypted reply.
- * Writes only throwaway records under freshly generated keys. Needs network access to delegated-ipfs.dev.
- * Set LIVE_URL to test a deployed site instead of the local build.
+ * End-to-end helper join and messaging handshake, pre-production, on the real public router.
+ *  1. An owner Prism ID (P-256 key bound to its prism: id) creates a helper join link with VerdantUI's code.
+ *  2. The release build of verdant-x joins through its GUI form.
+ *  3. VerdantUI's own poll loop picks up the join request; the owner approves it (signed authorization).
+ *  4. The owner adds the helper to a sealed thread.
+ *  5. Handshake: the owner sends "test"; the helper answers "test received" in that thread, signed by its
+ *     joined key, and VerdantUI's poll loop picks it up.
+ * Writes only throwaway records under fresh keys. Set LIVE_URL to test a deployed site.
  */
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
@@ -68,6 +71,15 @@ const ownerPublish = async (relayPayload, payloadKind = 'catalog-pin', dest) => 
   if (!r.ok) throw new Error(`owner PUT ${r.status}`);
 };
 
+const verifySignedEvent = async (ev, expectedJwk) => {
+  if (!ev?.signatureHex || !ev.publicKeyJwk || ev.publicKeyJwk.x !== expectedJwk.x || ev.publicKeyJwk.y !== expectedJwk.y) return false;
+  const { id: _i, digest, signatureHex, publicKeyJwk, ...unsigned } = ev;
+  if (digest !== `blake3:${O.blake3(te.encode(O.jcs(unsigned)))}`) return false;
+  const key = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: publicKeyJwk.x, y: publicKeyJwk.y }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  const sig = new Uint8Array(signatureHex.match(/../g).map((h) => parseInt(h, 16)));
+  return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sig, te.encode(O.jcs({ ...unsigned, digest })));
+};
+
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE_PATH || undefined });
 const page = await (await browser.newContext()).newPage();
 const errors = [];
@@ -113,7 +125,7 @@ try {
     { prismId: jr.helperPrismId, label: jr.label, kind: 'agent', ipnsMailbox: jr.helperIpnsMailbox, hpkePublicKey: helperHpke } ] } }), 'mls-ciphertext', jr.helperPrismId);
   check('helper joins the sealed thread', Boolean(await until(async () => /Live room/.test(await body()), 120000)));
 
-  const unsigned = { schema: 'verdant/thread-event/1', threadId: THREAD, senderPrismId: ownerId.prismId, senderKind: 'human', kind: 'message', body: `@${jr.label} roll call: please report your status.`, at: new Date().toISOString(), mlsEpoch: 1 };
+  const unsigned = { schema: 'verdant/thread-event/1', threadId: THREAD, senderPrismId: ownerId.prismId, senderKind: 'human', kind: 'message', body: 'test', at: new Date().toISOString(), mlsEpoch: 1 };
   const digest = `blake3:${O.blake3(te.encode(O.jcs(unsigned)))}`;
   const key = await crypto.subtle.importKey('jwk', privJ, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
   const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, te.encode(O.jcs({ ...unsigned, digest }))));
@@ -121,13 +133,14 @@ try {
   const baseSeq = (await readEnv(jr.helperIpnsMailbox))?.seq ?? 0;
   await ownerPublish(await sealTo({ type: 'verdant/thread-event/1', event: ev }), 'mls-ciphertext', jr.helperPrismId);
   const reply = await until(() => readEnv(jr.helperIpnsMailbox, baseSeq + 1), 240000, 5000);
-  check('helper replies over the real router', Boolean(reply));
+  check('helper answers the "test" handshake over the real router', Boolean(reply));
   if (reply) {
     check('reply envelope/2 verifies with VerdantUI', (await O.verifyEnvelopeV2(reply.env)).ok);
     const replySeen = await until(async () => { const r = await vuiPoll(jr.helperIpnsMailbox); lastRefused = r.refused; return r.ids.includes(reply.env.id); }, 120000, 10000);
     check('VerdantUI\'s poll loop picks up the reply', Boolean(replySeen), lastRefused.join(' | '));
     const inner = await O.openChatPayload({ sealed: reply.env.payload.relayPayload.sealedChat, recipientPrismIds: [ownerId.prismId], hpkePrivateJwk: hpkeJwk });
-    check('owner decrypts the signed reply', Boolean(inner?.event?.body?.includes(ev.id)) && Boolean(inner?.event?.signatureHex));
+    check('owner decrypts "test received" in the same thread', inner?.event?.body === 'test received' && inner?.event?.threadId === THREAD, inner?.event?.body ?? '');
+    check('"test received" is signed by the helper\'s joined key', await verifySignedEvent(inner?.event, jr.helperPublicKeyJwk));
   }
   check('no page errors', errors.filter((e) => !/status of 404/.test(e)).length === 0, errors.slice(0, 2).join(' | '));
 } catch (e) {

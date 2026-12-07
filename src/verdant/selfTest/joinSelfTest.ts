@@ -29,6 +29,17 @@ const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')
 const sha256Hex = async (s: string) =>
   hex(new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(s))));
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const verifySignedEvent = async (ev: any, expectedJwk: { x?: string; y?: string }): Promise<boolean> => {
+  if (!ev?.signatureHex || !ev.publicKeyJwk || ev.publicKeyJwk.x !== expectedJwk.x || ev.publicKeyJwk.y !== expectedJwk.y) return false;
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { id: _i, digest, signatureHex, publicKeyJwk, ...unsigned } = ev;
+  if (digest !== `blake3:${O.blake3(te.encode(O.jcs(unsigned)))}`) return false;
+  const key = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: publicKeyJwk.x, y: publicKeyJwk.y }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  const sig = new Uint8Array((signatureHex.match(/../g) as string[]).map((h: string) => parseInt(h, 16)));
+  return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sig, te.encode(O.jcs({ ...unsigned, digest })));
+};
+
 const ROUTER_GET = /^https:\/\/delegated-ipfs\.dev\/routing\/v1\/ipns\/([^?]+)(?:\?.*)?$/;
 
 export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Promise<SelfTestReport> {
@@ -182,37 +193,38 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
     await runtime.runPollCycle();
     check('helper joins the sealed thread', snap().joinedThreads.some((t) => t.title === 'Self-test room'));
 
-    const msg = await signEvent(`@${joinReq.label} roll call: please report your status.`);
+    const msg = await signEvent('test');
     const before = helperPuts().length;
     await ownerPublish(await sealTo({ type: 'verdant/thread-event/1', event: msg }), 'mls-ciphertext');
     for (let i = 0; i < 4 && helperPuts().length === before; i += 1) await runtime.runPollCycle();
     const reply = helperPuts().slice(before).pop();
-    check('helper replies to a signed message', Boolean(reply));
+    check('helper answers the "test" handshake in the thread', Boolean(reply));
     if (reply) {
       const replyEnv = JSON.parse(td.decode(reply.embedded));
       check('reply envelope/2 verifies with VerdantUI', (await O.verifyEnvelopeV2(replyEnv)).ok);
       const inner = await O.openChatPayload({ sealed: replyEnv.payload.relayPayload.sealedChat, recipientPrismIds: [ownerId.prismId], hpkePrivateJwk: ownerHpkeJwk });
       const replyRead = await ownerPoll(joinReq.helperIpnsMailbox);
       check('VerdantUI\'s poll loop reads the reply from the helper mailbox', replyRead.envelopes.some((e) => e.id === replyEnv.id), replyRead.refused.join(' | '));
-      check('owner decrypts the reply and its signature is present', Boolean(inner?.event?.body?.includes(msg.id)) && Boolean(inner?.event?.signatureHex));
+      check('owner decrypts "test received" in the same thread', inner?.event?.body === 'test received' && inner?.event?.threadId === THREAD, inner?.event?.body ?? '');
+      check('"test received" is signed by the helper\'s joined key', await verifySignedEvent(inner?.event, joinReq.helperPublicKeyJwk));
     }
 
     // 4. refusals: none of these may produce a reply
     const base = helperPuts().length;
     const settle = async () => { for (let i = 0; i < 3; i += 1) await runtime!.runPollCycle(); };
-    const forged = { schema: 'verdant/thread-event/1', id: 'evt-forged000001', threadId: THREAD, senderPrismId: ownerId.prismId, senderKind: 'human', kind: 'message', body: `@${joinReq.label} roll call unsigned`, at: new Date().toISOString(), mlsEpoch: 1 };
+    const forged = { schema: 'verdant/thread-event/1', id: 'evt-forged000001', threadId: THREAD, senderPrismId: ownerId.prismId, senderKind: 'human', kind: 'message', body: 'test', at: new Date().toISOString(), mlsEpoch: 1 };
     await ownerPublish(await sealTo({ type: 'verdant/thread-event/1', event: forged }), 'mls-ciphertext');
     await settle();
     check('refuses an unsigned event claiming to be the owner', helperPuts().length === base);
 
-    const ev2 = await signEvent(`@${joinReq.label} roll call via a record signed by the wrong key`);
+    const ev2 = await signEvent('test');
     const env2 = await O.createSignedEnvelopeV2(ownerId, { deliveryClass: 'persistent', payloadKind: 'mls-ciphertext', destinationKeyId: joinReq.helperPrismId, payload: { seq: 99, relayPayload: await sealTo({ type: 'verdant/thread-event/1', event: ev2 }) } });
     const attacker = await O.createEd25519IpnsKeypair();
     store.set(ownerMbx.ipnsName, await O.createSignedIpnsV2Record({ privateKeyJwk: attacker.privateKeyJwk, value: `/ipfs/${O.encodeIdentityCidV1(te.encode(JSON.stringify(env2)))}`, sequence: 99, v2Only: true }));
     await settle();
     check('refuses an IPNS record not signed by the mailbox key', helperPuts().length === base);
 
-    const ev3 = await signEvent(`@${joinReq.label} roll call via an envelope signed by another key`);
+    const ev3 = await signEvent('test');
     const other = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
     const otherPriv = await crypto.subtle.exportKey('jwk', other.privateKey);
     const otherPub = await crypto.subtle.exportKey('jwk', other.publicKey);
