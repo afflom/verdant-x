@@ -141,9 +141,15 @@ try {
   const gMbx = await O.createEd25519IpnsKeypair();
   const audience = (t) => ({ [jr.helperPrismId]: helperHpke, [ownerId.prismId]: hpkeB64, ...(t === GROUP ? { [guestId]: gHB64 } : {}) });
   const sealTo = async (inner, t = THREAD) => ({ type: 'verdant/encrypted-chat/1', sealedChat: await O.sealChatPayload({ threadId: t, senderPrismId: ownerId.prismId, innerPayload: inner, recipientHpkeKeys: audience(t) }) });
-  const ownerP = { prismId: ownerId.prismId, label: 'owner', kind: 'human', ipnsMailbox: mbx.ipnsName, hpkePublicKey: hpkeB64 };
-  const helperP = { prismId: jr.helperPrismId, label: jr.label, kind: 'agent', ipnsMailbox: jr.helperIpnsMailbox, hpkePublicKey: helperHpke };
-  const guestP = { prismId: guestId, label: 'guest', kind: 'human', ipnsMailbox: gMbx.ipnsName, hpkePublicKey: gHB64 };
+  // VerdantUI rosters carry label and mailbox hint only; the guest's key is in its own signed profile.
+  const ownerP = { prismId: ownerId.prismId, label: 'owner', kind: 'human', ipnsMailbox: mbx.ipnsName };
+  const helperP = { prismId: jr.helperPrismId, label: jr.label, kind: 'agent', ipnsMailbox: jr.helperIpnsMailbox };
+  const guestP = { prismId: guestId, label: 'guest', kind: 'human', ipnsMailbox: gMbx.ipnsName };
+  const guestIdent = { prismId: guestId, privateKeyJwk: await crypto.subtle.exportKey('jwk', gk.privateKey), publicKeyJwk: { kty: 'EC', crv: 'P-256', x: gPub.x, y: gPub.y } };
+  const guestWriter = new O.VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev', initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: gMbx, sequence: 0 } });
+  await guestWriter.publishEnvelope(guestIdent, { destinationKeyId: guestId, payloadKind: 'catalog-pin', payload: { relayPayload: { type: 'verdant/substrate-profile/1', profile: {
+    schema: 'verdant/substrate-profile/1', prismId: guestId, label: 'Guest Self Label', kind: 'human', substrates: ['ipns-v2'], hpkePublicKey: gHB64,
+    ipnsMailbox: gMbx.ipnsName, publicKeyJwk: guestIdent.publicKeyJwk, updatedAt: new Date().toISOString() } } } });
   await ownerPublish(await sealTo({ type: 'verdant/thread-created/1', thread: { id: THREAD, title: 'Live room', mlsEpoch: 1, participants: [ownerP, helperP] } }, THREAD), 'mls-ciphertext', jr.helperPrismId);
   check('helper joins a direct sealed thread', Boolean(await until(async () => /Live room/.test(await body()), 120000)));
   await ownerPublish(await sealTo({ type: 'verdant/thread-created/1', thread: { id: GROUP, title: 'Live group', mlsEpoch: 1, participants: [ownerP, helperP, guestP] } }, GROUP), 'mls-ciphertext', jr.helperPrismId);
@@ -161,6 +167,8 @@ try {
   const exchange = async (text, t, { expectReply = true, waitMs = 150000 } = {}) => {
     const ev = await signEvent(text, t);
     await ownerPublish(await sealTo({ type: 'verdant/thread-event/1', event: ev }, t), 'mls-ciphertext', jr.helperPrismId);
+    const t0 = Date.now();
+    let ms = null;
     const replies = [];
     const end = Date.now() + (expectReply ? waitMs : 60000);
     while (Date.now() < end && !(expectReply && replies.length)) {
@@ -171,24 +179,30 @@ try {
         if (!sealed) continue;
         const ownerView = await O.openChatPayload({ sealed, recipientPrismIds: [ownerId.prismId], hpkePrivateJwk: hpkeJwk });
         const guestView = t === GROUP ? await O.openChatPayload({ sealed, recipientPrismIds: [guestId], hpkePrivateJwk: gHJwk }) : null;
-        if (ownerView?.event?.body?.includes(ev.id)) replies.push({ env: it.env, ownerView, guestView });
+        if (ownerView?.event?.body?.includes(ev.id)) { replies.push({ env: it.env, ownerView, guestView }); ms ??= Date.now() - t0; }
       }
     }
-    return { ev, replies };
+    return { ev, replies, ms };
   };
   const conforms = async (label, r, t) => {
     const reply = r.replies[0];
     check(`${label}: helper replies, read by VerdantUI`, Boolean(reply));
     if (!reply) return;
     const e = reply.ownerView.event;
-    check(`${label}: reply is in the same thread and names the message`, e.threadId === t && e.body.includes(r.ev.id), e.body.slice(0, 120));
+    check(`${label}: reply is in the same thread, addresses @owner and names the message (HB-2)`, e.threadId === t && e.body.startsWith('@owner ') && e.body.includes(r.ev.id), e.body.slice(0, 160));
+    // HB-9: 60 s after the helper reads the message; it reads at most one 15 s poll after publication.
+    check(`${label}: reply readable within 75 s of the message (HB-9)`, r.ms !== null && r.ms <= 75000, `${r.ms} ms`);
     check(`${label}: reply is signed by the helper's joined key`, await verifySignedEvent(e, jr.helperPublicKeyJwk));
     check(`${label}: reply envelope verifies with VerdantUI`, (await O.verifyEnvelopeV2(reply.env)).ok);
-    if (t === GROUP) check(`${label}: the human guest can read the reply`, reply.guestView?.event?.id === e.id);
+    if (t === GROUP) check(`${label}: the human guest can read the reply, keyed from its own profile (HB-6)`, reply.guestView?.event?.id === e.id);
+    return e.body;
   };
   await conforms('direct "test"', await exchange(`@${jr.label} test`, THREAD), THREAD);
   await conforms('group "test"', await exchange(`@${jr.label} test`, GROUP), GROUP);
-  await conforms('roll call', await exchange('roll call: everyone please report your status', GROUP), GROUP);
+  const roll = await conforms('roll call', await exchange('roll call: everyone please report your status', GROUP), GROUP);
+  check('roll call: Prism ID and availability (HB-3)', Boolean(roll?.includes(jr.helperPrismId) && /Available for work/.test(roll)), roll?.slice(0, 160));
+  const q = await conforms('question', await exchange(`@${jr.label} what is your current work, which commit are you running, and what can you do?`, GROUP), GROUP);
+  check('question: work, build commit and scopes (HB-4)', Boolean(q && /Available for work/.test(q) && /build [0-9a-f]{7}/.test(q) && q.includes('propose-branch')), q?.slice(0, 220));
   const chatter = await exchange('@guest are you joining the review at noon?', GROUP, { expectReply: false });
   check('chatter addressed to someone else gets no reply', chatter.replies.length === 0);
 

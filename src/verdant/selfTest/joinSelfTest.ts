@@ -196,60 +196,96 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
     await runtime.runPollCycle();
     check('helper becomes linked after owner approval, 20 messages back', snap().approvalStatus === 'linked' && snap().authorizationGrantId === authz.grantId, snap().approvalStatus);
 
-    // 3. What is expected of a helper in a thread. Each check names its source.
-    //    VUI-PAIRED-CHAT-PUSH-01: an approved helper exchanges sealed chat and acknowledges with a visible
-    //      reply, in a direct thread and in a group with explicitly selected human guests.
-    //    Peer-addressed replies with causal reference (verdant-x Quality facet R1-R6): the reply names the
-    //      message it answers and is signed by the key the helper joined with.
-    //    Roll call (studio coordination rollcallTerms): a broadcast status check wakes every helper.
-    //    Tier-0 gate: chatter not addressed to the helper is recorded, not answered.
+    // 3. What is expected of a helper in a thread: the rules of model/helper-behavior.json (HB-1..HB-9),
+    //    run with VerdantUI's own formats. Rosters name members by label and mailbox only (no keys);
+    //    members' keys are in the signed profiles on their own mailboxes, as in VerdantUI.
     //    VerdantUI.Helper revocation_dominates_helper_access: a revoked helper stops.
     const THREAD = 'thr-selftest1';
     const GROUP = 'thr-selftest2';
-    const gk = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
-    const gPub = await crypto.subtle.exportKey('jwk', gk.publicKey);
-    const guestId = `prism:guest-selftest-${(await sha256Hex(JSON.stringify({ x: gPub.x, y: gPub.y }))).slice(0, 8)}`;
-    const guestHpke = await O.PushEngine.x25519Generate();
-    const guestHpkeJwk = await crypto.subtle.exportKey('jwk', guestHpke.sk);
-    const guestHpkeB64 = O.PushEngine.b64u(guestHpke.pk);
-    const guestMbx = await O.createEd25519IpnsKeypair();
-    const audience = (threadId: string): Record<string, string> => ({
-      [joinReq.helperPrismId]: helperHpke,
-      [ownerId.prismId]: ownerHpkeB64,
-      ...(threadId === GROUP ? { [guestId]: guestHpkeB64 } : {}),
-    });
-    const sealTo = async (inner: unknown, threadId = THREAD) => ({
-      type: 'verdant/encrypted-chat/1',
-      sealedChat: await O.sealChatPayload({
-        threadId, senderPrismId: ownerId.prismId, innerPayload: inner, recipientHpkeKeys: audience(threadId),
-      }),
-    });
-    const signEvent = async (body: string, threadId = THREAD) => {
-      const unsigned = { schema: 'verdant/thread-event/1', threadId, senderPrismId: ownerId.prismId, senderKind: 'human', kind: 'message', body, at: new Date().toISOString(), mlsEpoch: 1 };
-      const digest = `blake3:${O.blake3(te.encode(O.jcs(unsigned)))}`;
-      const key = await crypto.subtle.importKey('jwk', ownerId.privateKeyJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-      const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, te.encode(O.jcs({ ...unsigned, digest }))));
-      return { ...unsigned, digest, id: `evt-${digest.slice(7, 19)}`, signatureHex: hex(sig), publicKeyJwk: ownerId.publicKeyJwk };
+    // A member: P-256 identity bound to its Prism ID, mailbox, HPKE key, mailbox writer.
+    const makeMember = async (name: string) => {
+      const k = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      const pub = await crypto.subtle.exportKey('jwk', k.publicKey);
+      const ident = {
+        prismId: `prism:${name}-${(await sha256Hex(JSON.stringify({ x: pub.x, y: pub.y }))).slice(0, 8)}`,
+        privateKeyJwk: await crypto.subtle.exportKey('jwk', k.privateKey),
+        publicKeyJwk: { kty: 'EC', crv: 'P-256', x: pub.x, y: pub.y },
+      };
+      const mbx = await O.createEd25519IpnsKeypair();
+      owned.add(mbx.ipnsName);
+      const hp = await O.PushEngine.x25519Generate();
+      const writer = new O.VerdantIpnsMailboxClient({
+        routingUrl: 'https://delegated-ipfs.dev',
+        fetchImpl: loopbackRW,
+        initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: mbx, sequence: 0 },
+      });
+      return { ident, mbx, hpkeJwk: await crypto.subtle.exportKey('jwk', hp.sk), hpkeB64: O.PushEngine.b64u(hp.pk), writer };
     };
-    const owner = { prismId: ownerId.prismId, label: 'owner', kind: 'human', ipnsMailbox: ownerMbx.ipnsName, hpkePublicKey: ownerHpkeB64 };
-    const helper = { prismId: joinReq.helperPrismId, label: joinReq.label, kind: 'agent', ipnsMailbox: joinReq.helperIpnsMailbox, hpkePublicKey: helperHpke };
-    const guest = { prismId: guestId, label: 'guest', kind: 'human', ipnsMailbox: guestMbx.ipnsName, hpkePublicKey: guestHpkeB64 };
-    owned.add(guestMbx.ipnsName);
+    type Member = Awaited<ReturnType<typeof makeMember>>;
+    const publishProfile = async (m: Member, selfLabel: string) => {
+      await m.writer.publishEnvelope(m.ident, {
+        destinationKeyId: m.ident.prismId,
+        payloadKind: 'catalog-pin',
+        payload: { relayPayload: { type: 'verdant/substrate-profile/1', profile: {
+          schema: 'verdant/substrate-profile/1', prismId: m.ident.prismId, label: selfLabel, kind: 'human',
+          substrates: ['ipns-v2'], hpkePublicKey: m.hpkeB64, ipnsMailbox: m.mbx.ipnsName,
+          publicKeyJwk: m.ident.publicKeyJwk, updatedAt: new Date().toISOString(),
+        } } },
+      });
+    };
+    const guestM = await makeMember('guest-selftest');
+    const lateM = await makeMember('late-selftest');
+    const guestId = guestM.ident.prismId;
+    // The guest has published its profile, under a label of its own that the roster overrides (HB-2).
+    await publishProfile(guestM, 'Guest Self Label');
+    const keysOf: Record<string, string> = {
+      [joinReq.helperPrismId]: helperHpke, [ownerId.prismId]: ownerHpkeB64, [guestId]: guestM.hpkeB64, [lateM.ident.prismId]: lateM.hpkeB64,
+    };
+    const rosters: Record<string, string[]> = {
+      [THREAD]: [ownerId.prismId, joinReq.helperPrismId],
+      [GROUP]: [ownerId.prismId, joinReq.helperPrismId, guestId],
+    };
+    const audience = (threadId: string): Record<string, string> =>
+      Object.fromEntries(rosters[threadId].map((pid) => [pid, keysOf[pid]]));
+    const sealFrom = async (senderPrismId: string, inner: unknown, threadId: string) => ({
+      type: 'verdant/encrypted-chat/1',
+      sealedChat: await O.sealChatPayload({ threadId, senderPrismId, innerPayload: inner, recipientHpkeKeys: audience(threadId) }),
+    });
+    const sealTo = (inner: unknown, threadId = THREAD) => sealFrom(ownerId.prismId, inner, threadId);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const signAs = async (ident: any, body: string, threadId = THREAD, kind = 'message', mlsEpoch = 1) => {
+      const unsigned = { schema: 'verdant/thread-event/1', threadId, senderPrismId: ident.prismId, senderKind: 'human', kind, body, at: new Date().toISOString(), mlsEpoch };
+      const digest = `blake3:${O.blake3(te.encode(O.jcs(unsigned)))}`;
+      const key = await crypto.subtle.importKey('jwk', ident.privateKeyJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+      const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, te.encode(O.jcs({ ...unsigned, digest }))));
+      return { ...unsigned, digest, id: `evt-${digest.slice(7, 19)}`, signatureHex: hex(sig), publicKeyJwk: ident.publicKeyJwk };
+    };
+    const signEvent = (body: string, threadId = THREAD) => signAs(ownerId, body, threadId);
+    // VerdantUI StitchParticipant: prismId, kind, label, ipnsMailbox hint. No keys.
+    const owner = { prismId: ownerId.prismId, label: 'owner', kind: 'human', ipnsMailbox: ownerMbx.ipnsName };
+    const helper = { prismId: joinReq.helperPrismId, label: joinReq.label, kind: 'agent', ipnsMailbox: joinReq.helperIpnsMailbox };
+    const guest = { prismId: guestId, label: 'guest', kind: 'human', ipnsMailbox: guestM.mbx.ipnsName };
+    const late = { prismId: lateM.ident.prismId, label: 'late', kind: 'human', ipnsMailbox: lateM.mbx.ipnsName };
     for (const [id, title, participants] of [[THREAD, 'Self-test room', [owner, helper]], [GROUP, 'Self-test group', [owner, helper, guest]]] as const) {
-      await ownerPublish(await sealTo({ type: 'verdant/thread-created/1', thread: { id, title, mlsEpoch: 1, participants } }, id), 'mls-ciphertext');
+      await ownerPublish(await sealTo({ type: 'verdant/thread-created/1', thread: { schema: 'verdant/universal-thread/1', id, title, mlsEpoch: 1, participants } }, id), 'mls-ciphertext');
       await runtime.runPollCycle();
     }
     check('helper joins a direct sealed thread', snap().joinedThreads.some((t) => t.title === 'Self-test room'));
     check('helper joins a group thread with a human guest', snap().joinedThreads.some((t) => t.title === 'Self-test group'));
 
-    // Sends one owner message and returns the helper's replies to it, opened by the owner (and the guest).
-    const exchange = async (body: string, threadId: string) => {
-      const ev = await signEvent(body, threadId);
+    // Publishes one member's event and returns the helper's replies to it, opened by owner, guest and late member.
+    const sendAs = async (m: { ident: { prismId: string } } | null, ev: { id: string }, threadId: string) => {
       const before = helperPuts().length;
-      await ownerPublish(await sealTo({ type: 'verdant/thread-event/1', event: ev }, threadId), 'mls-ciphertext');
+      const t0 = performance.now();
+      if (m && m.ident.prismId !== ownerId.prismId) {
+        await (m as Member).writer.publishEnvelope((m as Member).ident, { destinationKeyId: threadId, payloadKind: 'mls-ciphertext', payload: { relayPayload: await sealFrom(m.ident.prismId, { type: 'verdant/thread-event/1', event: ev }, threadId) } });
+      } else {
+        await ownerPublish(await sealTo({ type: 'verdant/thread-event/1', event: ev }, threadId), 'mls-ciphertext');
+      }
       for (let i = 0; i < 4 && helperPuts().length === before; i += 1) await runtime!.runPollCycle();
+      const ms = performance.now() - t0;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const replies: Array<{ env: any; ownerView: any; guestView: any }> = [];
+      const replies: Array<{ env: any; ownerView: any; guestView: any; lateView: any }> = [];
       for (const put of helperPuts().slice(before)) {
         const env = JSON.parse(td.decode(put.embedded));
         // Large replies travel as parts; resolve them the way VerdantUI does.
@@ -257,30 +293,67 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
         const sealed = relay?.sealedChat;
         if (!sealed) continue;
         const ownerView = await O.openChatPayload({ sealed, recipientPrismIds: [ownerId.prismId], hpkePrivateJwk: ownerHpkeJwk });
-        const guestView = threadId === GROUP ? await O.openChatPayload({ sealed, recipientPrismIds: [guestId], hpkePrivateJwk: guestHpkeJwk }) : null;
-        if (ownerView?.event) replies.push({ env, ownerView, guestView });
+        const guestView = await O.openChatPayload({ sealed, recipientPrismIds: [guestId], hpkePrivateJwk: guestM.hpkeJwk });
+        const lateView = await O.openChatPayload({ sealed, recipientPrismIds: [lateM.ident.prismId], hpkePrivateJwk: lateM.hpkeJwk });
+        if (ownerView?.event) replies.push({ env, ownerView, guestView, lateView });
       }
-      return { ev, replies };
+      return { ev, replies, ms };
     };
-    const conforms = async (label: string, r: Awaited<ReturnType<typeof exchange>>, threadId: string) => {
+    const exchange = async (body: string, threadId: string) => sendAs(null, await signEvent(body, threadId), threadId);
+    const conforms = async (label: string, r: Awaited<ReturnType<typeof exchange>>, threadId: string, addressee = 'owner') => {
+      check(`${label}: exactly one reply (HB-7)`, r.replies.length === 1, `${r.replies.length}`);
       const reply = r.replies[0];
-      check(`${label}: helper replies`, Boolean(reply));
-      if (!reply) return;
+      if (!reply) return '';
       const e = reply.ownerView.event;
       check(`${label}: reply is in the same thread`, e.threadId === threadId);
-      check(`${label}: reply names the message it answers`, typeof e.body === 'string' && e.body.includes(r.ev.id), e.body?.slice(0, 120));
+      check(`${label}: reply addresses @${addressee} and names the message (HB-2)`, typeof e.body === 'string' && e.body.startsWith(`@${addressee} `) && e.body.includes(r.ev.id), e.body?.slice(0, 120));
       check(`${label}: reply is signed by the helper's joined key`, await verifySignedEvent(e, joinReq.helperPublicKeyJwk));
       check(`${label}: reply envelope verifies with VerdantUI`, (await O.verifyEnvelopeV2(reply.env)).ok);
       const read = await ownerPoll(joinReq.helperIpnsMailbox);
       check(`${label}: VerdantUI's poll loop reads the reply`, read.envelopes.some((x) => x.id === reply.env.id), read.refused.join(' | '));
-      if (threadId === GROUP) check(`${label}: the human guest can read the reply`, reply.guestView?.event?.id === e.id);
+      if (threadId === GROUP) check(`${label}: every keyed member can read the reply (HB-6)`, reply.guestView?.event?.id === e.id);
+      check(`${label}: answered within the 60 s budget (HB-9)`, r.ms < 60_000, `${Math.round(r.ms)} ms`);
+      return e.body as string;
     };
 
-    await conforms('direct "test"', await exchange(`@${joinReq.label} test`, THREAD), THREAD);
-    await conforms('group "test"', await exchange(`@${joinReq.label} test`, GROUP), GROUP);
-    await conforms('roll call', await exchange('roll call: everyone please report your status', GROUP), GROUP);
+    // HB-1: a roster notice is not a trigger, though it names the helper.
+    const notice = await sendAs(null, await signAs(ownerId, `${joinReq.label} joined the thread (group · epoch 1).`, GROUP, 'frame-update'), GROUP);
+    check('a "joined the thread" notice gets no reply (HB-1)', notice.replies.length === 0);
+
+    const bodies: string[] = [];
+    bodies.push(await conforms('direct "test"', await exchange(`@${joinReq.label} test`, THREAD), THREAD));
+    bodies.push(await conforms('group "test"', await exchange(`@${joinReq.label} test`, GROUP), GROUP));
+    const roll = await conforms('roll call', await exchange('roll call: everyone please report your status', GROUP), GROUP);
+    check('roll call: reply gives the helper\'s Prism ID and advertises its availability (HB-3)', roll.includes(joinReq.helperPrismId) && /Available for work/.test(roll), roll.slice(0, 160));
+    const question = await conforms('question', await exchange(`@${joinReq.label} what is your current work, which commit are you running, and what can you do?`, GROUP), GROUP);
+    check('question: reply answers with its work, build commit and scopes (HB-4)', /Available for work/.test(question) && question.includes(__VERDANT_X_COMMIT__) && question.includes('propose-branch'), question.slice(0, 200));
+    const unknown = await conforms('unanswerable question', await exchange(`@${joinReq.label} what is the weather in Lisbon?`, GROUP), GROUP);
+    check('unanswerable question: reply says what it cannot answer (HB-4)', /can't answer that from my own state/.test(unknown), unknown.slice(0, 160));
+    const strip = (b: string) => b.replace(/^@\S+ Re evt-[0-9a-f]+:/, '').replace(/[0-9]+/g, '#');
+    check('test, roll call and question get different answers (HB-5)', new Set([bodies[1], roll, question].map(strip)).size === 3);
+    const fromGuest = await sendAs(guestM, await signAs(guestM.ident, `@${joinReq.label} test`, GROUP), GROUP);
+    await conforms('guest "test"', fromGuest, GROUP, 'guest');
     const chatter = await exchange('@guest are you joining the review at noon?', GROUP);
-    check('chatter addressed to someone else gets no reply', chatter.replies.length === 0);
+    check('chatter addressed to someone else gets no reply (HB-8)', chatter.replies.length === 0);
+
+    // HB-6: a member added with no published profile gets the reply once its profile appears.
+    rosters[GROUP] = [...rosters[GROUP], lateM.ident.prismId];
+    await ownerPublish(await sealTo({ type: 'verdant/thread-updated/1', thread: { schema: 'verdant/universal-thread/1', id: GROUP, title: 'Self-test group', mlsEpoch: 2, participants: [owner, helper, guest, late] } }, GROUP), 'mls-ciphertext');
+    await runtime.runPollCycle();
+    const toLate = await sendAs(null, await signAs(ownerId, `@${joinReq.label} test`, GROUP, 'message', 2), GROUP);
+    check('reply goes out at once to the keyed members while a key is missing (HB-6)', toLate.replies.length === 1 && Boolean(toLate.replies[0]?.guestView?.event) && !toLate.replies[0]?.lateView?.event);
+    const lateBefore = helperPuts().length;
+    await publishProfile(lateM, 'late');
+    for (let i = 0; i < 4 && helperPuts().length === lateBefore; i += 1) await runtime.runPollCycle();
+    let lateGot = false;
+    for (const put of helperPuts().slice(lateBefore)) {
+      const env = JSON.parse(td.decode(put.embedded));
+      const relay = env.payload?.relayPayload ?? (await ownerMailbox.resolveRelayPayloadOrKeep(env));
+      const view = relay?.sealedChat ? await O.openChatPayload({ sealed: relay.sealedChat, recipientPrismIds: [lateM.ident.prismId], hpkePrivateJwk: lateM.hpkeJwk }) : null;
+      if (view?.event?.id === toLate.replies[0]?.ownerView?.event?.id) lateGot = true;
+    }
+    check('the same reply reaches the member once its profile is published (HB-6)', lateGot);
+    rosters[GROUP] = rosters[GROUP].filter((pid) => pid !== lateM.ident.prismId);
 
     // 4. refusals: none of these may produce a reply
     const base = helperPuts().length;

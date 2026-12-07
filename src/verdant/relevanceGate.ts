@@ -22,6 +22,11 @@ export function evaluateEventRelevance(
     return { shouldWake: false, tier: 'tier0-gate', reason: 'Filtered self-authored event' };
   }
 
+  // HB-1: only members' messages are triggers; roster notices (VerdantUI 'frame-update') are not.
+  if (event.kind && event.kind !== 'message') {
+    return { shouldWake: false, tier: 'tier0-gate', reason: `Roster/system notice (${event.kind}) is not a trigger` };
+  }
+
   const lower = `${event.body} ${event.schema ?? ''}`.trim();
   if (!lower) {
     return { shouldWake: false, tier: 'tier0-gate', reason: 'Empty payload ignored' };

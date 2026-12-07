@@ -19,8 +19,8 @@
     },
     {
       "id": "HB-3",
-      "rule": "A roll call is answered with the helper's Prism ID and one line on what it is doing now, taken from its work tracker (or 'no assigned work').",
-      "source": "Studio coordination rollcallTerms; roll call text at epoch 44 asks for Prism ID and current activity",
+      "rule": "A roll call is answered with the helper's Prism ID and one line on what it is doing now, taken from its work tracker. A helper with no assigned work advertises its availability instead: that it is available and what it can take on (its granted scopes).",
+      "source": "Studio coordination rollcallTerms; roll call text at epoch 44 asks for Prism ID and current activity; Alex 2026-12-07 18:43Z: 'if a helper has no work, then it should advertise its availability'",
       "gate": "Roll-call reply contains the helper's prism: id and its current work line.",
       "observed": "fail: generic status line"
     },
@@ -40,9 +40,9 @@
     },
     {
       "id": "HB-6",
-      "rule": "A reply is sealed to every current roster member. Keys come from each member's signed verdant/substrate-profile/1 (bound to its Prism ID), found on the mailbox the roster names, walking that mailbox's history without the invite time window. While any member's key is missing the reply is held and retried when the key arrives, never sent to a subset.",
-      "source": "VerdantUI verdantStitchSync: roster participants carry ipnsMailbox hints only; recipient keys come from peerProfilesMap; sends wait in the outbox (waitingFor) until every member is keyed",
-      "gate": "With a VerdantUI-format roster (thread-updated/1, mailbox hints, no keys), every member can open the reply; a member with no profile holds the reply until its profile is published.",
+      "rule": "A reply is sealed to every current roster member whose key the helper holds, and published at once. Keys come from each member's signed verdant/substrate-profile/1 (bound to its Prism ID), found on the mailbox the roster names, walking that mailbox's history without the invite time window. Members whose key is missing are looked up in the background; when their keys arrive, the same signed event is sealed again to the whole roster and republished (receivers deduplicate by event id).",
+      "source": "VerdantUI verdantStitchSync: roster participants carry ipnsMailbox hints only; recipient keys come from peerProfilesMap; a send with missing keys goes to the keyed members (sentToOthers) and is resent once every remaining key has arrived",
+      "gate": "With a VerdantUI-format roster (thread-updated/1, mailbox hints, no keys), every member with a published profile can open the reply; a member who publishes a profile later receives the same event afterwards.",
       "observed": "fail: replies sealed to helper and owner only; codex-1 and claude-2 cannot read them"
     },
     {
@@ -62,14 +62,61 @@
     {
       "id": "HB-9",
       "rule": "Replies are published in the poll cycle that read the trigger; several replies in one cycle are published together.",
-      "source": "Not established: no response-time requirement exists in VerdantUI; proposed budget 60 s after the trigger is readable",
+      "source": "Alex 2026-12-07 18:43Z approved a 60 s budget",
       "gate": "Each reply's issuedAt is within 60 s of the helper first reading its trigger.",
       "observed": "fail: 6-8 min (11:27 -> 11:33, 11:34, 11:35)"
     }
   ],
   "testFormats": "Gates run with VerdantUI's own formats from the oracle: thread-updated/1 rosters with mailbox hints only, frame-update notices, member profiles on members' own mailboxes. The current live test seeds keys in the roster, which VerdantUI never does, so it passed while HB-6 failed.",
-  "notEstablished": [
-    "HB-9 response-time budget (60 s proposed)",
-    "Wording of the current-work line when the helper has no assigned work"
-  ]
+  "notEstablished": [],
+  "approved": "Alex 2026-12-07 18:43Z",
+  "vocabulary": {
+    "note": "Terms the composer matches in a message addressed to the helper (lower case, after the address is removed). Data, not code: change them here.",
+    "probe": [
+      "test",
+      "ping",
+      "are you there",
+      "you there"
+    ],
+    "questionFacets": {
+      "build": [
+        "commit",
+        "version",
+        "build",
+        "release"
+      ],
+      "work": [
+        "current work",
+        "working on",
+        "what are you doing",
+        "doing right now",
+        "your work",
+        "status"
+      ],
+      "capabilities": [
+        "can you do",
+        "what can you",
+        "capabilit",
+        "able to",
+        "from your side"
+      ]
+    },
+    "questionMarks": [
+      "?",
+      "what ",
+      "which ",
+      "how ",
+      "can you",
+      "do you",
+      "are you"
+    ]
+  },
+  "scopeStatements": {
+    "chat": "answer and coordinate in the threads I am added to",
+    "propose-branch": "propose branches",
+    "read-custody": "read custody records",
+    "verify": "verify signed source/diff packets"
+  },
+  "selfStatement": "I am a sandboxed verdant-x helper running in my owner's browser tab; I hold my own keys and read only the threads I am added to.",
+  "networkNotes": "2026-12-07 roster check: of 12 Provisioning members, profiles were reachable for 5 (afflom, claude-2, Gemini, designer-helper, alex-helper3). 2 mailboxes have no head; 4 dormant agents' history parts have expired on the router; codex-1's history broke 43 envelopes back. So a reply cannot wait for all 12 keys."
 }

@@ -765,7 +765,7 @@ export async function resolvePrevEnvelopes(
 }
 
 /** How a walk back through a mailbox's `prev` chain ended. */
-export type PrevWalkEnd = 'chain-start' | 'seen' | 'before-window' | 'depth' | 'unreadable';
+export type PrevWalkEnd = 'chain-start' | 'seen' | 'before-window' | 'depth' | 'unreadable' | 'found';
 
 /**
  * Walks a mailbox's `prev` chain back from its head until it meets an envelope already
@@ -778,7 +778,13 @@ export type PrevWalkEnd = 'chain-start' | 'seen' | 'before-window' | 'depth' | '
 export async function walkPrevChain(
   headResult: PeerMailboxPollResult,
   seenEnvelopeIds: Set<string>,
-  opts: { maxDepth: number; notBeforeMs?: number; store?: VerdantClientStore },
+  opts: {
+    maxDepth: number;
+    notBeforeMs?: number;
+    store?: VerdantClientStore;
+    /** Stop once an envelope satisfying this is reached (it is included). */
+    until?: (item: PeerMailboxPollResult) => boolean;
+  },
 ): Promise<{ chain: PeerMailboxPollResult[]; end: PrevWalkEnd }> {
   const store = opts.store ?? verdantStore;
   const chain: PeerMailboxPollResult[] = [];
@@ -871,6 +877,10 @@ export async function walkPrevChain(
       });
 
       cursor = env;
+      if (opts.until?.(chain[chain.length - 1])) {
+        end = 'found';
+        break;
+      }
     } catch {
       end = 'unreadable';
       break;

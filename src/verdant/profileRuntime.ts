@@ -58,6 +58,8 @@ import {
 } from './ipnsTransport';
 import { ProjectStudioContextPool } from './projectStudioContexts';
 import { evaluateEventBatch } from './relevanceGate';
+import { wholeSpaceRewriter } from './wholeSpaceRewriter';
+import { classifyHelperMessage, composeHelperReply, composeTaskReply, type HelperSelfState } from './helperReplies';
 import { RUNTIME_LIMITS, RUNTIME_META } from './runtimeConfig';
 import { securityShield } from './securityShield';
 import { TelemetrySelfRefiner } from './selfRefiner';
@@ -85,6 +87,10 @@ const LINKED_POLL_MS = 15_000;
 const MAX_LOGS = 60;
 const MAX_WAKES = 40;
 const SEEN_WALK_VERSION = 2;
+const MAX_PENDING_REDELIVERIES = 40;
+/** How long a reply keeps waiting for missing members' keys. */
+const REDELIVERY_WINDOW_MS = 24 * 60 * 60_000;
+const PROFILE_LOOKUP_COOLDOWN_MS = 5 * 60_000;
 /** Longest a poll cycle may run before the next one starts regardless. */
 const POLL_CYCLE_BUDGET_MS = 45_000;
 /** Envelopes issued this long before the invite are outside a helper's history (clock skew allowance). */
@@ -112,10 +118,22 @@ interface SandboxedPeerState {
   label: string;
   ipnsMailbox: string;
   hpkePublicKey?: string;
+  /** True when the label came from the owner's roster (VerdantUI's contact name), which wins. */
+  labelFromRoster?: boolean;
+  /** When the owner's roster first named this member to the helper (its history before is not ours). */
+  memberSince?: string;
   active: boolean;
   lastHeadSeq: number;
   lastSeenAt: string | null;
   eventCount: number;
+}
+
+interface PendingRedelivery {
+  threadId: string;
+  event: ReturnType<typeof buildSignedVerdantThreadEvent>;
+  sealedTo: string[];
+  missing: string[];
+  createdAt: string;
 }
 
 interface PersistedProfileBundle {
@@ -141,6 +159,7 @@ interface PersistedProfileBundle {
   peers: SandboxedPeerState[];
   revokedPrismIds: string[];
   seenEnvelopeIds: string[];
+  pendingRedeliveries?: PendingRedelivery[];
   /** 2 once seen ids come only from walks that reached a known boundary (older ids could hide history). */
   seenWalkVersion?: number;
   pendingJoinDropRecordB64?: string | null;
@@ -227,6 +246,10 @@ export class SandboxedProfileRuntime {
   private readonly threadsById = new Map<string, JoinedThreadSummary>();
   private readonly threadParticipants = new Map<string, Set<string>>();
   private readonly seenEnvelopeIds = new Set<string>();
+  /** HB-6: replies still owed to roster members whose keys were missing when they were sent. */
+  private pendingRedeliveries: PendingRedelivery[] = [];
+  /** When each member's profile was last looked up (lookups are rate limited). */
+  private readonly profileLookupAt = new Map<string, number>();
   /** Poll attempts per peer head whose history walk hit an unreadable link. */
   private readonly unreadableWalks = new Map<string, number>();
   private readonly handledEventIds = new Set<string>();
@@ -528,6 +551,7 @@ export class SandboxedProfileRuntime {
     }
     // Ids saved by a build whose walk stopped at a fixed depth may mark newer envelopes as
     // processed while older ones (an approval) were never read: drop them and walk again.
+    runtime.pendingRedeliveries = saved.pendingRedeliveries ?? [];
     if (saved.seenWalkVersion === SEEN_WALK_VERSION) {
       for (const envId of saved.seenEnvelopeIds ?? []) {
         runtime.seenEnvelopeIds.add(envId);
@@ -649,6 +673,7 @@ export class SandboxedProfileRuntime {
       revokedPrismIds: [...this.revokedPrismIds],
       seenEnvelopeIds: [...this.seenEnvelopeIds].slice(-RUNTIME_LIMITS.maxSeenEnvelopeIds),
       seenWalkVersion: SEEN_WALK_VERSION,
+      pendingRedeliveries: this.pendingRedeliveries,
       pendingJoinDropRecordB64: this.pendingJoinDropRecordB64,
       prevEnvelopeRaw: this.prevEnvelopeRaw
         ? {
@@ -863,7 +888,7 @@ export class SandboxedProfileRuntime {
         this.pollStage = `reading ${headRes.peerLabel}'s history`;
         const walk: { chain: PeerMailboxPollResult[]; end: string } = await walkPrevChain(headRes, this.seenEnvelopeIds, {
           maxDepth: RUNTIME_LIMITS.prevWalkMaxDepth,
-          notBeforeMs: this.historyWindowStartMs(),
+          notBeforeMs: this.historyWindowStartMs(headRes.peerPrismId),
           store: this.store,
         });
         const walkKey = `${headRes.peerPrismId}:${headRes.envelope.envelopeId}`;
@@ -905,6 +930,11 @@ export class SandboxedProfileRuntime {
         }
       }
 
+      if (this.approvalStatus === 'linked' && this.pendingRedeliveries.length > 0) {
+        this.pollStage = 'looking up members\' keys';
+        if (await this.advanceRedeliveries()) stateMutated = true;
+      }
+
       if (stateMutated) {
         this.pollStage = 'saving state';
         await this.persistState();
@@ -924,9 +954,15 @@ export class SandboxedProfileRuntime {
   }
 
   /** A helper's history starts at its invite: nothing issued before it can be addressed to it. */
-  private historyWindowStartMs(): number | undefined {
+  private historyWindowStartMs(peerPrismId?: string): number | undefined {
     const issued = Date.parse(this.invite.issuedAt);
-    return Number.isFinite(issued) ? issued - HISTORY_SKEW_MS : undefined;
+    const since = peerPrismId && peerPrismId !== this.invite.ownerPrismId
+      ? Date.parse(this.peersById.get(peerPrismId)?.memberSince ?? '')
+      : NaN;
+    // A member's history counts from when the roster named it to this helper (HB-9: no long
+    // walks through traffic that was never sealed to the helper).
+    const start = Number.isFinite(since) ? Math.max(since, issued) : issued;
+    return Number.isFinite(start) ? start - HISTORY_SKEW_MS : undefined;
   }
 
   /**
@@ -1015,16 +1051,30 @@ export class SandboxedProfileRuntime {
     const prismId = typeof rec.prismId === 'string' ? rec.prismId.trim() : '';
     if (!prismId || prismId === this.keys.prismId) return;
     const sourceIsOwner = sourcePrismId === this.invite.ownerPrismId;
-    if (prismId === this.invite.ownerPrismId) return;
+    if (prismId === this.invite.ownerPrismId) {
+      // The owner's mailbox and keys are pinned by the invite; only its roster name may change (HB-2).
+      const ownerEntry = this.peersById.get(prismId);
+      const rosterLabel = typeof rec.label === 'string' ? rec.label.trim() : '';
+      if (ownerEntry && sourceIsOwner && rosterLabel) {
+        ownerEntry.label = rosterLabel;
+        ownerEntry.labelFromRoster = true;
+      }
+      return;
+    }
     if (sourcePrismId !== prismId && !sourceIsOwner) {
       this.addLog('warn', 'webcrypto', `Ignored peer record for ${prismId} from ${sourcePrismId}`, 'only a peer or the owner may introduce a peer');
       return;
     }
     const prev = this.peersById.get(prismId);
+    const recLabel = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : '';
+    // HB-2: members are addressed by the name the owner's roster gives them, not a self-announced one.
+    const labelFromRoster = (sourceIsOwner && Boolean(recLabel)) || Boolean(prev?.labelFromRoster);
     const label =
-      typeof rec.label === 'string' && rec.label.trim()
-        ? rec.label.trim()
-        : prev?.label ?? prismId.replace(/^prism:/, '').slice(0, 20);
+      sourceIsOwner && recLabel
+        ? recLabel
+        : prev?.labelFromRoster
+          ? prev.label
+          : recLabel || prev?.label || prismId.replace(/^prism:/, '').slice(0, 20);
     const ipnsMailbox =
       typeof rec.ipnsMailbox === 'string' && rec.ipnsMailbox.trim()
         ? rec.ipnsMailbox.trim()
@@ -1037,6 +1087,8 @@ export class SandboxedProfileRuntime {
     const updated: SandboxedPeerState = {
       prismId,
       label,
+      labelFromRoster,
+      memberSince: prev?.memberSince ?? (sourceIsOwner ? new Date().toISOString() : undefined),
       ipnsMailbox,
       hpkePublicKey,
       active: prev?.active ?? true,
@@ -1223,7 +1275,11 @@ export class SandboxedProfileRuntime {
       const spaceId = typeof thr.spaceId === 'string' && thr.spaceId.trim() ? thr.spaceId.trim() : null;
 
       if (threadId) {
-        const participantIds = this.threadParticipants.get(threadId) ?? new Set<string>();
+        // A roster record is the whole membership at its epoch: it replaces the previous one.
+        const rawParticipantsIn = Array.isArray(thr.participants) ? thr.participants : [];
+        const participantIds = rawParticipantsIn.length > 0
+          ? new Set<string>()
+          : this.threadParticipants.get(threadId) ?? new Set<string>();
         const rawParticipants = Array.isArray(thr.participants)
           ? (thr.participants as Array<Record<string, unknown>>)
           : [];
@@ -1443,10 +1499,8 @@ export class SandboxedProfileRuntime {
   }
 
   private async evaluateAndCoordinateEvent(ev: ThreadEventSummary): Promise<void> {
-    const decision = evaluateEventBatch([ev], {
-      prismId: this.keys.prismId,
-      label: this.keys.label,
-    });
+    const identity = { prismId: this.keys.prismId, label: this.keys.label };
+    const decision = evaluateEventBatch([ev], identity);
 
     if (!decision.shouldInvokeAssistant) {
       this.assistantEngine.recordTier0Gate(1);
@@ -1454,14 +1508,42 @@ export class SandboxedProfileRuntime {
       return;
     }
 
-    const workItem = this.workTracker.registerAssignment(ev);
+    // HB-3..HB-5: probes, roll calls and questions are answered from the helper's own state;
+    // anything else is a task, tracked as work and acknowledged with its work item.
+    const intent = wholeSpaceRewriter.classifyCoordinationIntent(ev, identity);
+    const kind = classifyHelperMessage(ev.body, this.keys.label, intent.isRollcall);
+    const workItem = kind === 'task' ? this.workTracker.registerAssignment(ev) : null;
     await this.executeFulfillmentWake({
       triggerEvent: ev,
       workItem,
       routingTier: decision.tier,
-      gateReason: decision.reason,
+      gateReason: `${decision.reason} · ${kind}`,
       witnessSha256: null,
+      compose: (result) =>
+        kind === 'task' && workItem
+          ? composeTaskReply({
+              senderLabel: ev.senderLabel,
+              eventId: ev.id,
+              workId: workItem.id,
+              workTitle: workItem.title,
+              awaitingRefs: result.awaitingWitness ? result.missingSubjectRefs : [],
+            })
+          : composeHelperReply({ kind, senderLabel: ev.senderLabel, eventId: ev.id, body: ev.body, state: this.selfState() }),
     });
+  }
+
+  /** What the helper knows about itself, for the replies it composes (HB-3, HB-4). */
+  private selfState(): HelperSelfState {
+    const summary = this.workTracker.getSummary();
+    return {
+      prismId: this.keys.prismId,
+      label: this.keys.label,
+      scopes: [...this.scopes],
+      openWork: summary.items
+        .filter((i) => i.status === 'in-progress' || i.status === 'queued' || i.status === 'awaiting-witness')
+        .map((i) => ({ title: i.title, status: i.status, threadTitle: i.threadTitle })),
+      threadTitles: [...this.threadsById.values()].map((t) => t.title),
+    };
   }
 
   private async fulfillUnblockedCommitment(
@@ -1496,15 +1578,18 @@ export class SandboxedProfileRuntime {
       routingTier: 'weights-deep',
       gateReason: `Witness ${witness.witnessId} unblocked AS-5 commitment ${workItem.id}`,
       witnessSha256: witness.computedSha256,
+      compose: (result) => result.outputText,
     });
   }
 
   private async executeFulfillmentWake(params: {
     triggerEvent: ThreadEventSummary;
-    workItem: WorkItem;
+    workItem: WorkItem | null;
     routingTier: 'tier0-gate' | 'weights-fast' | 'weights-deep';
     gateReason: string;
     witnessSha256: string | null;
+    /** The reply body for this wake, from the assistant's result (HB-2..HB-5). */
+    compose: (result: { outputText: string; awaitingWitness: boolean; missingSubjectRefs: string[] }) => string;
   }): Promise<void> {
     const { triggerEvent: ev, workItem } = params;
     const startedAt = new Date().toISOString();
@@ -1529,8 +1614,17 @@ export class SandboxedProfileRuntime {
     let publishedEventId: string | null = null;
     let publishedSeq: number | null = null;
 
-    if (result.shouldReply && result.outputText.trim().length > 0) {
-      const pubRes = await this.publishSignedThreadReply(ev.threadId, result.outputText);
+    // HB-7: every message addressed to the helper gets one reply; the assistant's admission
+    // verdict decides only whether it may act, and a refusal is said, not swallowed.
+    const assistantDelivered = result.shouldReply;
+    const refused = result.admissionReceipt.verdict === 'refused';
+    const composed = refused
+      ? `@${ev.senderLabel} Re ${ev.id}: I can't act on this: ${result.decisionSummary}`
+      : params.compose(result);
+    result.outputText = composed;
+    result.shouldReply = composed.trim().length > 0;
+    if (result.shouldReply) {
+      const pubRes = await this.publishSignedThreadReply(ev.threadId, composed);
       if (pubRes.ok) {
         publishStatus = 'committed';
         publishedEventId = pubRes.eventId;
@@ -1610,11 +1704,11 @@ export class SandboxedProfileRuntime {
       );
     }
 
-    this.workTracker.recordWakeOutcome({
+    if (workItem) this.workTracker.recordWakeOutcome({
       sourceEventId: workItem.sourceEventId,
       threadId: workItem.threadId,
       wakeId,
-      shouldReply: result.shouldReply,
+      shouldReply: assistantDelivered,
       verdict: result.admissionReceipt.verdict,
       outputText: result.outputText,
       capabilities: result.assistantIntent ? [result.assistantIntent] : [],
@@ -1646,27 +1740,123 @@ export class SandboxedProfileRuntime {
       body,
     });
 
-    // Collect HPKE recipients: all known thread participants + owner + self
-    const recipientMap = new Map<string, string>();
-    recipientMap.set(this.keys.prismId, this.keys.hpkePublicKeyB64);
+    const { recipients, missing } = this.rosterRecipients(threadId);
+    const res = await this.publishSealedThreadEvent(threadId, signedEvent, recipients, true);
+    if (res.ok && missing.length > 0) {
+      // HB-6: members without a known key get the same event once their profile is found.
+      this.pendingRedeliveries.push({
+        threadId,
+        event: signedEvent,
+        sealedTo: recipients.map((r) => r.prismId),
+        missing,
+        createdAt: new Date().toISOString(),
+      });
+      this.pendingRedeliveries.splice(0, Math.max(0, this.pendingRedeliveries.length - MAX_PENDING_REDELIVERIES));
+      this.addLog('info', 'webcrypto', `Reply ${signedEvent.id} sealed to ${recipients.length} member(s); looking up keys for ${missing.length} more`, missing.join(', '));
+    }
+    return res;
+  }
 
-    const participantIds = this.threadParticipants.get(threadId);
-    if (participantIds) {
-      for (const pid of participantIds) {
-        const peer = this.peersById.get(pid);
-        if (peer?.hpkePublicKey) recipientMap.set(peer.prismId, peer.hpkePublicKey);
+  /**
+   * HB-6: the reply's audience is the thread's current roster (owner and self included); a member
+   * is sealed to when the helper holds the HPKE key from that member's signed profile.
+   */
+  private rosterRecipients(threadId: string): {
+    recipients: Array<{ prismId: string; hpkePublicKey: string }>;
+    missing: string[];
+  } {
+    const recipientMap = new Map<string, string>([[this.keys.prismId, this.keys.hpkePublicKeyB64]]);
+    const missing: string[] = [];
+    const members = new Set<string>([...(this.threadParticipants.get(threadId) ?? []), this.invite.ownerPrismId]);
+    for (const pid of members) {
+      if (pid === this.keys.prismId) continue;
+      const key = this.peersById.get(pid)?.hpkePublicKey;
+      if (key) recipientMap.set(pid, key);
+      else missing.push(pid);
+    }
+    return {
+      recipients: [...recipientMap.entries()].map(([prismId, hpkePublicKey]) => ({ prismId, hpkePublicKey })),
+      missing,
+    };
+  }
+
+  /**
+   * HB-6: finds missing members' keys from the signed profiles on their own mailboxes and
+   * republishes pending replies to everyone now keyed. Runs once per poll cycle.
+   */
+  private async advanceRedeliveries(): Promise<boolean> {
+    if (this.pendingRedeliveries.length === 0) return false;
+    const now = Date.now();
+    this.pendingRedeliveries = this.pendingRedeliveries.filter(
+      (p) => now - Date.parse(p.createdAt) < REDELIVERY_WINDOW_MS,
+    );
+    const wanted = [...new Set(this.pendingRedeliveries.flatMap((p) => p.missing))].filter(
+      (pid) => !this.peersById.get(pid)?.hpkePublicKey && now - (this.profileLookupAt.get(pid) ?? 0) >= PROFILE_LOOKUP_COOLDOWN_MS,
+    );
+    let mutated = false;
+    for (let i = 0; i < wanted.length; i += 3) {
+      const found = await Promise.all(wanted.slice(i, i + 3).map((pid) => this.lookupMemberProfile(pid)));
+      if (found.some(Boolean)) mutated = true;
+    }
+    for (const pending of [...this.pendingRedeliveries]) {
+      const keyed = pending.missing.filter((pid) => this.peersById.get(pid)?.hpkePublicKey);
+      if (keyed.length === 0) continue;
+      const { recipients, missing } = this.rosterRecipients(pending.threadId);
+      const res = await this.publishSealedThreadEvent(pending.threadId, pending.event, recipients, false);
+      if (!res.ok) continue;
+      pending.sealedTo = recipients.map((r) => r.prismId);
+      pending.missing = missing.filter((pid) => pending.missing.includes(pid));
+      this.addLog('publish', 'webcrypto', `Re-sealed reply ${pending.event.id} for ${keyed.length} newly keyed member(s)`, keyed.join(', '));
+      mutated = true;
+    }
+    this.pendingRedeliveries = this.pendingRedeliveries.filter((p) => p.missing.length > 0);
+    return mutated;
+  }
+
+  /** Reads a member's mailbox (head, then history) for its own signed substrate profile. */
+  private async lookupMemberProfile(prismId: string): Promise<boolean> {
+    this.profileLookupAt.set(prismId, Date.now());
+    const peer = this.peersById.get(prismId);
+    if (!peer?.ipnsMailbox) return false;
+    const isProfile = (r: PeerMailboxPollResult) => {
+      const rp = r.relayPayload as Record<string, unknown> | null | undefined;
+      const prof = rp?.type === 'verdant/substrate-profile/1' ? (rp.profile as Record<string, unknown> | undefined) : undefined;
+      return prof?.prismId === prismId && typeof prof.hpkePublicKey === 'string';
+    };
+    try {
+      const head = await pollPeerMailboxDirect(
+        { prismId, label: peer.label, ipnsMailbox: peer.ipnsMailbox },
+        this.store,
+      );
+      if (!head.ok || !head.envelope) return false;
+      let hit: PeerMailboxPollResult | undefined = isProfile(head) ? head : undefined;
+      if (!hit) {
+        const walk = await walkPrevChain(head, new Set(), {
+          maxDepth: RUNTIME_LIMITS.prevWalkMaxDepth,
+          store: this.store,
+          until: isProfile,
+        });
+        hit = walk.chain.find(isProfile);
       }
+      if (!hit) {
+        this.addLog('warn', 'ipns', `No readable profile on ${peer.label}'s mailbox yet`, prismId);
+        return false;
+      }
+      this.upsertPeerFromRecord((hit.relayPayload as { profile: Record<string, unknown> }).profile, prismId);
+      this.addLog('info', 'webcrypto', `Found ${peer.label}'s key in its signed profile`, prismId);
+      return true;
+    } catch {
+      return false;
     }
-    const owner = this.peersById.get(this.invite.ownerPrismId);
-    if (owner?.hpkePublicKey) {
-      recipientMap.set(owner.prismId, owner.hpkePublicKey);
-    }
+  }
 
-    const recipients = [...recipientMap.entries()].map(([prismId, hpkePublicKey]) => ({
-      prismId,
-      hpkePublicKey,
-    }));
-
+  private async publishSealedThreadEvent(
+    threadId: string,
+    signedEvent: ReturnType<typeof buildSignedVerdantThreadEvent>,
+    recipients: Array<{ prismId: string; hpkePublicKey: string }>,
+    recordLocally: boolean,
+  ): Promise<{ ok: boolean; eventId: string | null; sequence: number | null; error?: string }> {
+    const thread = this.threadsById.get(threadId);
     const sealedChat = sealVerdantEncryptedChat({
       threadId,
       senderPrismId: this.keys.prismId,
@@ -1691,8 +1881,8 @@ export class SandboxedProfileRuntime {
       putRecord: this.putRecord,
     });
 
-    // Record self-authored event in isolated sandbox store
-    await this.store.upsertEvent({
+    // Record self-authored event in isolated sandbox store (once, not on re-seals)
+    if (recordLocally) await this.store.upsertEvent({
       id: signedEvent.id,
       threadId,
       threadTitle: thread?.title ?? threadId,
@@ -1705,7 +1895,7 @@ export class SandboxedProfileRuntime {
       schema: signedEvent.schema,
       isSelf: true,
     });
-    if (thread) {
+    if (thread && recordLocally) {
       thread.eventCount += 1;
       thread.lastEventAt = signedEvent.at;
     }
