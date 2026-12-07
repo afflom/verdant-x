@@ -94,6 +94,15 @@ const vuiPoll = (name) => reader.evaluate(async (n) => {
   const r = await window.vuiMailbox.pollPeerMailbox(n, { beforeMarkVerified: async () => {} });
   return { ids: r.envelopes.map((e) => e.id), requestIds: r.envelopes.map((e) => e.payload?.relayPayload?.helperJoinRequest?.requestId).filter(Boolean), refused: r.refused };
 }, name);
+// New envelopes on a mailbox, read and part-resolved by VerdantUI's client.
+const vuiRead = (name) => reader.evaluate(async (n) => {
+  const O = await import('/oracle.mjs');
+  window.vuiMailbox ??= new O.VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev' });
+  const r = await window.vuiMailbox.pollPeerMailbox(n, { beforeMarkVerified: async () => {} });
+  const out = [];
+  for (const e of r.envelopes) out.push({ env: e, relay: e.payload?.relayPayload ?? (await window.vuiMailbox.resolveRelayPayloadOrKeep(e)) ?? null });
+  return { items: out, refused: r.refused };
+}, name);
 try {
   await page.goto(url);
   check('release build has no self-test control', (await page.locator('#verdant-self-test-run').count()) === 0);
@@ -118,30 +127,76 @@ try {
   await ownerPublish({ type: O.HELPER_AUTHORIZATION_SCHEMA, helperAuthorization: authz }, 'catalog-pin', jr.helperPrismId);
   check('helper links after owner approval', Boolean(await until(async () => (await body()).includes(authz.grantId), 120000)));
 
-  const THREAD = 'thr-live0001';
-  const sealTo = async (inner) => ({ type: 'verdant/encrypted-chat/1', sealedChat: await O.sealChatPayload({ threadId: THREAD, senderPrismId: ownerId.prismId, innerPayload: inner, recipientHpkeKeys: { [jr.helperPrismId]: helperHpke, [ownerId.prismId]: hpkeB64 } }) });
-  await ownerPublish(await sealTo({ type: 'verdant/thread-created/1', thread: { id: THREAD, title: 'Live room', mlsEpoch: 1, participants: [
-    { prismId: ownerId.prismId, label: 'owner', kind: 'human', ipnsMailbox: mbx.ipnsName, hpkePublicKey: hpkeB64 },
-    { prismId: jr.helperPrismId, label: jr.label, kind: 'agent', ipnsMailbox: jr.helperIpnsMailbox, hpkePublicKey: helperHpke } ] } }), 'mls-ciphertext', jr.helperPrismId);
-  check('helper joins the sealed thread', Boolean(await until(async () => /Live room/.test(await body()), 120000)));
+  // What is expected of a helper in a thread (sources in src/verdant/selfTest/joinSelfTest.ts):
+  // a reply to a message addressed to it, in a direct thread and in a group with a human guest, in the
+  // same thread, naming the message, signed by its joined key, read by VerdantUI; an answer to a roll
+  // call; silence on chatter addressed to someone else; silence once the owner revokes it.
+  const THREAD = 'thr-live0001', GROUP = 'thr-live0002';
+  const gk = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const gPub = await crypto.subtle.exportKey('jwk', gk.publicKey);
+  const guestId = `prism:guest-live-${hex(await crypto.subtle.digest('SHA-256', te.encode(JSON.stringify({ x: gPub.x, y: gPub.y })))).slice(0, 8)}`;
+  const gH = await O.PushEngine.x25519Generate();
+  const gHJwk = await crypto.subtle.exportKey('jwk', gH.sk);
+  const gHB64 = O.PushEngine.b64u(gH.pk);
+  const gMbx = await O.createEd25519IpnsKeypair();
+  const audience = (t) => ({ [jr.helperPrismId]: helperHpke, [ownerId.prismId]: hpkeB64, ...(t === GROUP ? { [guestId]: gHB64 } : {}) });
+  const sealTo = async (inner, t = THREAD) => ({ type: 'verdant/encrypted-chat/1', sealedChat: await O.sealChatPayload({ threadId: t, senderPrismId: ownerId.prismId, innerPayload: inner, recipientHpkeKeys: audience(t) }) });
+  const ownerP = { prismId: ownerId.prismId, label: 'owner', kind: 'human', ipnsMailbox: mbx.ipnsName, hpkePublicKey: hpkeB64 };
+  const helperP = { prismId: jr.helperPrismId, label: jr.label, kind: 'agent', ipnsMailbox: jr.helperIpnsMailbox, hpkePublicKey: helperHpke };
+  const guestP = { prismId: guestId, label: 'guest', kind: 'human', ipnsMailbox: gMbx.ipnsName, hpkePublicKey: gHB64 };
+  await ownerPublish(await sealTo({ type: 'verdant/thread-created/1', thread: { id: THREAD, title: 'Live room', mlsEpoch: 1, participants: [ownerP, helperP] } }, THREAD), 'mls-ciphertext', jr.helperPrismId);
+  check('helper joins a direct sealed thread', Boolean(await until(async () => /Live room/.test(await body()), 120000)));
+  await ownerPublish(await sealTo({ type: 'verdant/thread-created/1', thread: { id: GROUP, title: 'Live group', mlsEpoch: 1, participants: [ownerP, helperP, guestP] } }, GROUP), 'mls-ciphertext', jr.helperPrismId);
+  check('helper joins a group thread with a human guest', Boolean(await until(async () => /Live group/.test(await body()), 120000)));
+  await vuiRead(jr.helperIpnsMailbox); // everything published so far is history
 
-  const unsigned = { schema: 'verdant/thread-event/1', threadId: THREAD, senderPrismId: ownerId.prismId, senderKind: 'human', kind: 'message', body: 'test', at: new Date().toISOString(), mlsEpoch: 1 };
-  const digest = `blake3:${O.blake3(te.encode(O.jcs(unsigned)))}`;
-  const key = await crypto.subtle.importKey('jwk', privJ, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, te.encode(O.jcs({ ...unsigned, digest }))));
-  const ev = { ...unsigned, digest, id: `evt-${digest.slice(7, 19)}`, signatureHex: hex(sig), publicKeyJwk: ownerId.publicKeyJwk };
-  const baseSeq = (await readEnv(jr.helperIpnsMailbox))?.seq ?? 0;
-  await ownerPublish(await sealTo({ type: 'verdant/thread-event/1', event: ev }), 'mls-ciphertext', jr.helperPrismId);
-  const reply = await until(() => readEnv(jr.helperIpnsMailbox, baseSeq + 1), 240000, 5000);
-  check('helper answers the "test" handshake over the real router', Boolean(reply));
-  if (reply) {
-    check('reply envelope/2 verifies with VerdantUI', (await O.verifyEnvelopeV2(reply.env)).ok);
-    const replySeen = await until(async () => { const r = await vuiPoll(jr.helperIpnsMailbox); lastRefused = r.refused; return r.ids.includes(reply.env.id); }, 120000, 10000);
-    check('VerdantUI\'s poll loop picks up the reply', Boolean(replySeen), lastRefused.join(' | '));
-    const inner = await O.openChatPayload({ sealed: reply.env.payload.relayPayload.sealedChat, recipientPrismIds: [ownerId.prismId], hpkePrivateJwk: hpkeJwk });
-    check('owner decrypts "test received" in the same thread', inner?.event?.body === 'test received' && inner?.event?.threadId === THREAD, inner?.event?.body ?? '');
-    check('"test received" is signed by the helper\'s joined key', await verifySignedEvent(inner?.event, jr.helperPublicKeyJwk));
-  }
+  const signEvent = async (text, t) => {
+    const unsigned = { schema: 'verdant/thread-event/1', threadId: t, senderPrismId: ownerId.prismId, senderKind: 'human', kind: 'message', body: text, at: new Date().toISOString(), mlsEpoch: 1 };
+    const digest = `blake3:${O.blake3(te.encode(O.jcs(unsigned)))}`;
+    const key = await crypto.subtle.importKey('jwk', privJ, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, te.encode(O.jcs({ ...unsigned, digest }))));
+    return { ...unsigned, digest, id: `evt-${digest.slice(7, 19)}`, signatureHex: hex(sig), publicKeyJwk: ownerId.publicKeyJwk };
+  };
+  // Sends one message; collects the helper's replies (as VerdantUI reads them) for `waitMs`, or until one arrives.
+  const exchange = async (text, t, { expectReply = true, waitMs = 150000 } = {}) => {
+    const ev = await signEvent(text, t);
+    await ownerPublish(await sealTo({ type: 'verdant/thread-event/1', event: ev }, t), 'mls-ciphertext', jr.helperPrismId);
+    const replies = [];
+    const end = Date.now() + (expectReply ? waitMs : 60000);
+    while (Date.now() < end && !(expectReply && replies.length)) {
+      await sleep(8000);
+      const r = await vuiRead(jr.helperIpnsMailbox);
+      for (const it of r.items) {
+        const sealed = it.relay?.sealedChat;
+        if (!sealed) continue;
+        const ownerView = await O.openChatPayload({ sealed, recipientPrismIds: [ownerId.prismId], hpkePrivateJwk: hpkeJwk });
+        const guestView = t === GROUP ? await O.openChatPayload({ sealed, recipientPrismIds: [guestId], hpkePrivateJwk: gHJwk }) : null;
+        if (ownerView?.event?.body?.includes(ev.id)) replies.push({ env: it.env, ownerView, guestView });
+      }
+    }
+    return { ev, replies };
+  };
+  const conforms = async (label, r, t) => {
+    const reply = r.replies[0];
+    check(`${label}: helper replies, read by VerdantUI`, Boolean(reply));
+    if (!reply) return;
+    const e = reply.ownerView.event;
+    check(`${label}: reply is in the same thread and names the message`, e.threadId === t && e.body.includes(r.ev.id), e.body.slice(0, 120));
+    check(`${label}: reply is signed by the helper's joined key`, await verifySignedEvent(e, jr.helperPublicKeyJwk));
+    check(`${label}: reply envelope verifies with VerdantUI`, (await O.verifyEnvelopeV2(reply.env)).ok);
+    if (t === GROUP) check(`${label}: the human guest can read the reply`, reply.guestView?.event?.id === e.id);
+  };
+  await conforms('direct "test"', await exchange(`@${jr.label} test`, THREAD), THREAD);
+  await conforms('group "test"', await exchange(`@${jr.label} test`, GROUP), GROUP);
+  await conforms('roll call', await exchange('roll call: everyone please report your status', GROUP), GROUP);
+  const chatter = await exchange('@guest are you joining the review at noon?', GROUP, { expectReply: false });
+  check('chatter addressed to someone else gets no reply', chatter.replies.length === 0);
+
+  const revocation = await O.createSignedHelperRevocation({ ownerIdentity: ownerId, targetPrismId: jr.helperPrismId, targetIpnsMailbox: jr.helperIpnsMailbox, reason: 'live test' });
+  await ownerPublish({ type: 'verdant/helper-revocation/1', helperRevocation: revocation }, 'catalog-pin', jr.helperPrismId);
+  check('owner revocation is applied', Boolean(await until(async () => /Revoked/i.test(await body()), 120000)));
+  const afterRevoke = await exchange(`@${jr.label} test`, THREAD, { expectReply: false });
+  check('a revoked helper does not answer', afterRevoke.replies.length === 0);
   check('no page errors', errors.filter((e) => !/status of 404/.test(e)).length === 0, errors.slice(0, 2).join(' | '));
 } catch (e) {
   check('live test ran to completion', false, e instanceof Error ? e.message : String(e));

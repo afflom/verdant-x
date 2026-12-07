@@ -1006,6 +1006,7 @@ async function verifyAndDecodeIpnsV2Record(ipnsName, recordBytes, options) {
 var HELPER_INVITE_SCHEMA = "verdant/helper-invite/1";
 var HELPER_JOIN_REQUEST_SCHEMA = "verdant/helper-join-request/1";
 var HELPER_AUTHORIZATION_SCHEMA = "verdant/helper-authorization/1";
+var HELPER_REVOCATION_SCHEMA = "verdant/helper-revocation/1";
 var VALID_AGENT_SCOPES = /* @__PURE__ */ new Set([
   "chat",
   "propose-branch",
@@ -1204,6 +1205,24 @@ async function createSignedHelperAuthorization(params) {
     label: params.joinRequest.label,
     scopes: normalizeScopes(params.scopes ?? params.joinRequest.scopes),
     issuedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  const digest = blake3Digest(canonicalJson(unsigned));
+  const signatureHex = await signDigestP256(params.ownerIdentity.privateKeyJwk, digest);
+  return { ...unsigned, digest, signatureHex };
+}
+async function createSignedHelperRevocation(params) {
+  if (!params.ownerIdentity.privateKeyJwk) {
+    throw new Error("Owner signing key unavailable");
+  }
+  const unsigned = {
+    schema: HELPER_REVOCATION_SCHEMA,
+    revocationId: randomId("hrev"),
+    ownerPrismId: params.ownerIdentity.prismId,
+    ownerPublicKeyJwk: params.ownerIdentity.publicKeyJwk,
+    targetPrismId: params.targetPrismId,
+    ...params.targetIpnsMailbox ? { targetIpnsMailbox: params.targetIpnsMailbox } : {},
+    reason: params.reason?.trim() || "Revoked by owner",
+    revokedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   const digest = blake3Digest(canonicalJson(unsigned));
   const signatureHex = await signDigestP256(params.ownerIdentity.privateKeyJwk, digest);
@@ -4904,6 +4923,7 @@ export {
   createHelperInviteLink,
   createSignedEnvelopeV2,
   createSignedHelperAuthorization,
+  createSignedHelperRevocation,
   createSignedIpnsV2Record,
   encodeIdentityCidV1,
   jcs,

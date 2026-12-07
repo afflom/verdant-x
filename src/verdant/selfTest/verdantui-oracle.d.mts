@@ -9,6 +9,7 @@ export function createEd25519IpnsKeypair(): Promise<{ ipnsName: string; privateK
 export function createHelperInviteLink(args: any): Promise<{ url: string; payload: any; record: any }>;
 export function createSignedEnvelopeV2(identity: any, args: any): Promise<any>;
 export function createSignedHelperAuthorization(args: any): Promise<any>;
+export function createSignedHelperRevocation(args: any): Promise<any>;
 export function createSignedIpnsV2Record(args: any): Promise<Uint8Array>;
 export function encodeIdentityCidV1(bytes: Uint8Array): string;
 export function openChatPayload(args: any): Promise<any>;
@@ -18,5 +19,6 @@ export function verifyEnvelopeV2(env: any): Promise<{ ok: boolean; reason?: stri
 export function verifyHelperJoinRequest(args: any): Promise<{ ok: boolean; reason?: string }>;
 export class VerdantIpnsMailboxClient {
   constructor(opts?: { routingUrl?: string; fetchImpl?: typeof fetch; [k: string]: any });
+  resolveRelayPayloadOrKeep(env: any): Promise<any>;
   pollPeerMailbox(name: string, opts?: { headOnly?: boolean; beforeMarkVerified?: (env: any) => Promise<void>; [k: string]: any }): Promise<{ headSeq: number; envelopes: any[]; refused: string[] }>;
 }

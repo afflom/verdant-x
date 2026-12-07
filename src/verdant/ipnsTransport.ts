@@ -717,7 +717,10 @@ export async function pollPeersWithConcurrency(
       cursor += 1;
       const peer = peers[idx];
 
-      if (isPeerCircuitOpen(peer.prismId, Date.now(), scopeKey)) {
+      // The owner (pinned by the signed invite) is never backed off: its approvals and revocations
+      // must always be seen, so a refused record cannot make the helper deaf to its owner.
+      const isOwner = Boolean(peer.pinnedKey);
+      if (!isOwner && isPeerCircuitOpen(peer.prismId, Date.now(), scopeKey)) {
         results[idx] = {
           peerPrismId: peer.prismId,
           peerLabel: peer.label,
@@ -736,7 +739,9 @@ export async function pollPeersWithConcurrency(
       }
 
       const res = await pollPeerMailboxDirect(peer, store);
-      recordPeerPollOutcome(peer.prismId, res.ok, res.error, Date.now(), scopeKey);
+      // Only transport failures open the circuit; a refused (inauthentic) record is not one.
+      const refused = /Rejected/.test(res.error ?? '');
+      if (!isOwner) recordPeerPollOutcome(peer.prismId, res.ok || refused, res.error, Date.now(), scopeKey);
       results[idx] = res;
     }
   };

@@ -1343,17 +1343,6 @@ export class SandboxedProfileRuntime {
   }
 
   private async evaluateAndCoordinateEvent(ev: ThreadEventSummary): Promise<void> {
-    // Messaging handshake: a thread member sends "test" (optionally @-addressed to this helper) and
-    // the helper answers "test received" in the same thread, signed and sealed like any reply.
-    if (!ev.isSelf && isHandshakeProbe(ev.body, this.keys.label)) {
-      const pub = await this.publishSignedThreadReply(ev.threadId, 'test received');
-      this.addLog(
-        pub.ok ? 'publish' : 'warn',
-        'ipns',
-        pub.ok ? `Handshake: answered "test" (${ev.id}) with "test received" in ${ev.threadId}` : `Handshake reply failed: ${pub.error ?? 'transport error'}`,
-      );
-      return;
-    }
     const decision = evaluateEventBatch([ev], {
       prismId: this.keys.prismId,
       label: this.keys.label,
@@ -1742,12 +1731,4 @@ export class SandboxedProfileRuntime {
       },
     };
   }
-}
-
-/** A handshake probe is the message "test", alone or addressed to this helper by @label. */
-export function isHandshakeProbe(body: string, label: string): boolean {
-  const text = body.trim().toLowerCase();
-  if (text === 'test') return true;
-  const mention = `@${label.toLowerCase()}`;
-  return text.startsWith(mention) && text.slice(mention.length).trim() === 'test';
 }
