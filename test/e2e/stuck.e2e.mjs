@@ -85,6 +85,43 @@ try {
   await p2.fill('#verdant-helper-join-token', inv.url);
   await p2.click('button[type=submit]');
   check('join completes although storage aborts every write', await until(async () => /Awaiting Human Approval/i.test((await p2.innerText('body'))), 30000));
+  await p2.reload();
+  check('the helper survives a reload although storage aborted every write', await until(async () => /1 Sandboxed Profile/i.test(await p2.innerText('body')) && /Awaiting Human Approval/i.test(await p2.innerText('body')), 30000));
+}
+
+// A slow store (an origin shared with a busy VerdantUI) and a lost registry must not lose the helper.
+{
+  const ctx3 = await browser.newContext();
+  await ctx3.addInitScript(() => {
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function (...a) {
+      const req = open.apply(this, a);
+      const wrap = (prop) => {
+        let handler = null;
+        Object.defineProperty(req, prop, { configurable: true, get: () => handler, set: (fn) => { handler = fn ? (ev) => setTimeout(() => fn.call(req, ev), 5000) : null; } });
+      };
+      wrap('onsuccess');
+      return req;
+    };
+  });
+  await ctx3.route('**/*', (route) => {
+    const u = route.request().url();
+    if (u.startsWith('http://localhost:')) return route.continue();
+    if (!u.startsWith('https://delegated-ipfs.dev/')) return route.abort();
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    return route.fulfill({ status: route.request().method() === 'GET' ? 404 : 200, headers: cors, body: 'x' });
+  });
+  const p3 = await ctx3.newPage();
+  await p3.goto(url);
+  await p3.fill('#verdant-helper-join-token', inv.url);
+  await p3.click('button[type=submit]');
+  check('join completes on a slow store', await until(async () => /Awaiting Human Approval/i.test(await p3.innerText('body')), 60000));
+  await p3.waitForTimeout(12000);
+  await p3.reload();
+  check('the helper survives a reload on a slow store', await until(async () => /1 Sandboxed Profile/i.test(await p3.innerText('body')) && /Awaiting Human Approval/i.test(await p3.innerText('body')), 60000));
+  await p3.evaluate(() => { indexedDB.deleteDatabase('verdant-helper-profile-registry-v1'); localStorage.removeItem('verdant-x:profile-ids:v1'); });
+  await p3.reload();
+  check('the helper is recovered when the profile registry is lost', await until(async () => /1 Sandboxed Profile/i.test(await p3.innerText('body')) && /Awaiting Human Approval/i.test(await p3.innerText('body')), 60000));
 }
 await browser.close(); server.close();
 if (failures.length) { console.error(failures.join('; ')); process.exit(1); }

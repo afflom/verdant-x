@@ -314,13 +314,8 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
   async function finish(): Promise<SelfTestReport> {
     setRouterFetchOverride(null);
     if (runtime) {
-      runtime.dispose();
       try {
-        const name = runtime.getSnapshot(
-          profileSandboxManager.getSnapshot().weightsFramework,
-          profileSandboxManager.getSnapshot().modelDrift,
-        ).sandboxDbName;
-        indexedDB.deleteDatabase(name);
+        await runtime.destroySandbox();
       } catch {
         // the throwaway database is only a leftover if this fails
       }

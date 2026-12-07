@@ -205,7 +205,9 @@ export class VerdantClientStore {
             settled = true;
             reject(new Error('IndexedDB open timed out'));
           }
-        }, 2_000);
+          // A busy origin (VerdantUI shares it) can take seconds to open; falling back to memory
+          // too early silently loses the helper on reload.
+        }, 20_000);
 
         const finishResolve = (db: IDBDatabase) => {
           if (settled) return;

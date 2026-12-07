@@ -54,6 +54,23 @@ function buildUncheckedDriftReport(): ModelDriftReport {
   };
 }
 
+const LOCAL_IDS_KEY = 'verdant-x:profile-ids:v1';
+function readLocalIds(): string[] {
+  try {
+    const v = JSON.parse(globalThis.localStorage?.getItem(LOCAL_IDS_KEY) ?? '[]');
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.startsWith('prof-')) : [];
+  } catch {
+    return [];
+  }
+}
+function writeLocalIds(ids: string[]): void {
+  try {
+    globalThis.localStorage?.setItem(LOCAL_IDS_KEY, JSON.stringify(ids));
+  } catch {
+    // best effort
+  }
+}
+
 class ProfileRegistryStorage {
   private memIds: string[] = [];
   private db: IDBDatabase | null = null;
@@ -71,7 +88,7 @@ class ProfileRegistryStorage {
               settled = true;
               reject(new Error('Registry IDB timeout'));
             }
-          }, 2_000);
+          }, 20_000);
           const req = globalThis.indexedDB.open(REGISTRY_DB_NAME, 1);
           req.onupgradeneeded = () => {
             const db = req.result;
@@ -99,7 +116,27 @@ class ProfileRegistryStorage {
     return this.openPromise;
   }
 
+  /**
+   * Every place a profile can be found: the registry database, its localStorage mirror, and the
+   * sandbox databases themselves, so losing one record never loses a helper.
+   */
   async loadProfileIds(): Promise<string[]> {
+    const found = new Set<string>(readLocalIds());
+    try {
+      const dbs = (await globalThis.indexedDB?.databases?.()) ?? [];
+      for (const d of dbs) {
+        const m = /^verdant-helper-sandbox-(prof-[0-9a-f]+)$/.exec(d.name ?? '');
+        if (m) found.add(m[1]);
+      }
+    } catch {
+      // databases() is optional
+    }
+    for (const id of await this.loadRegistryIds()) found.add(id);
+    this.memIds = [...found];
+    return [...found];
+  }
+
+  private async loadRegistryIds(): Promise<string[]> {
     await this.ensureOpen();
     if (!this.db) return [...this.memIds];
     try {
@@ -120,6 +157,7 @@ class ProfileRegistryStorage {
 
   async saveProfileIds(ids: string[]): Promise<void> {
     this.memIds = [...new Set(ids)];
+    writeLocalIds(this.memIds);
     await this.ensureOpen();
     if (!this.db) return;
     try {
@@ -152,6 +190,8 @@ export class ProfileSandboxManager {
   async start(): Promise<void> {
     if (this.started) return;
     this.started = true;
+    // Ask the browser not to evict this origin's storage under pressure (Storage Standard).
+    void globalThis.navigator?.storage?.persist?.().catch(() => false);
 
     // 1. Run shared read-only Verdant Studio whole-space qualification & 8-proof ratchet
     await wholeSpaceRewriter.runFullQualification();

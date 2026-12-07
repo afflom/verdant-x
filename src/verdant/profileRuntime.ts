@@ -440,7 +440,15 @@ export class SandboxedProfileRuntime {
     const store = new VerdantClientStore(sandboxDbName);
     await store.init();
 
-    const saved = await store.getKv<PersistedProfileBundle>(PROFILE_BUNDLE_KV_KEY);
+    let saved = await store.getKv<PersistedProfileBundle>(PROFILE_BUNDLE_KV_KEY);
+    if (!saved) {
+      try {
+        const raw = globalThis.localStorage?.getItem(`verdant-x:profile:${profileId}`);
+        saved = raw ? (JSON.parse(raw) as PersistedProfileBundle) : null;
+      } catch {
+        saved = null;
+      }
+    }
     if (!saved || !saved.keys || !saved.invite) {
       return null;
     }
@@ -554,6 +562,11 @@ export class SandboxedProfileRuntime {
   /** Stops this profile and deletes its sandbox database. */
   async destroySandbox(): Promise<void> {
     this.dispose();
+    try {
+      globalThis.localStorage?.removeItem(`verdant-x:profile:${this.profileId}`);
+    } catch {
+      // best effort
+    }
     await new Promise<void>((resolve) => {
       const req = indexedDB.deleteDatabase(`verdant-helper-sandbox-${this.profileId}`);
       req.onsuccess = req.onerror = req.onblocked = () => resolve();
@@ -630,6 +643,13 @@ export class SandboxedProfileRuntime {
           }
         : null,
     };
+    // A second copy of the small profile bundle (keys, invite, status), so a store that refuses or
+    // loses writes never loses the helper's identity.
+    try {
+      globalThis.localStorage?.setItem(`verdant-x:profile:${this.profileId}`, JSON.stringify(bundle));
+    } catch {
+      // best effort
+    }
     await this.store.setKv(PROFILE_BUNDLE_KV_KEY, bundle);
     await this.store.saveRuntimeState({
       handledEventIds: [...this.handledEventIds],
