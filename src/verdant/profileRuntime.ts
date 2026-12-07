@@ -53,12 +53,12 @@ import {
   pollPeerMailboxDirect,
   pollPeersWithConcurrency,
   publishIpnsRecordReliable,
-  resolvePrevEnvelopes,
+  walkPrevChain,
   type PeerMailboxPollResult,
 } from './ipnsTransport';
 import { ProjectStudioContextPool } from './projectStudioContexts';
 import { evaluateEventBatch } from './relevanceGate';
-import { RUNTIME_META } from './runtimeConfig';
+import { RUNTIME_LIMITS, RUNTIME_META } from './runtimeConfig';
 import { securityShield } from './securityShield';
 import { TelemetrySelfRefiner } from './selfRefiner';
 import { VerdantClientStore } from './verdantStore';
@@ -84,6 +84,9 @@ const PENDING_POLL_MS = 10_000;
 const LINKED_POLL_MS = 15_000;
 const MAX_LOGS = 60;
 const MAX_WAKES = 40;
+const SEEN_WALK_VERSION = 2;
+/** Envelopes issued this long before the invite are outside a helper's history (clock skew allowance). */
+const HISTORY_SKEW_MS = 10 * 60_000;
 
 type PutIpnsRecordFn = (
   ipnsName: string,
@@ -136,6 +139,8 @@ interface PersistedProfileBundle {
   peers: SandboxedPeerState[];
   revokedPrismIds: string[];
   seenEnvelopeIds: string[];
+  /** 2 once seen ids come only from walks that reached a known boundary (older ids could hide history). */
+  seenWalkVersion?: number;
   pendingJoinDropRecordB64?: string | null;
   prevEnvelopeRaw?: {
     seq: number;
@@ -220,6 +225,8 @@ export class SandboxedProfileRuntime {
   private readonly threadsById = new Map<string, JoinedThreadSummary>();
   private readonly threadParticipants = new Map<string, Set<string>>();
   private readonly seenEnvelopeIds = new Set<string>();
+  /** Poll attempts per peer head whose history walk hit an unreadable link. */
+  private readonly unreadableWalks = new Map<string, number>();
   private readonly handledEventIds = new Set<string>();
   private readonly revokedPrismIds = new Set<string>();
 
@@ -515,8 +522,12 @@ export class SandboxedProfileRuntime {
     for (const rev of saved.revokedPrismIds ?? []) {
       runtime.revokedPrismIds.add(rev);
     }
-    for (const envId of saved.seenEnvelopeIds ?? []) {
-      runtime.seenEnvelopeIds.add(envId);
+    // Ids saved by a build whose walk stopped at a fixed depth may mark newer envelopes as
+    // processed while older ones (an approval) were never read: drop them and walk again.
+    if (saved.seenWalkVersion === SEEN_WALK_VERSION) {
+      for (const envId of saved.seenEnvelopeIds ?? []) {
+        runtime.seenEnvelopeIds.add(envId);
+      }
     }
 
     const rtState = await store.loadRuntimeState();
@@ -632,7 +643,8 @@ export class SandboxedProfileRuntime {
       ),
       peers: [...this.peersById.values()],
       revokedPrismIds: [...this.revokedPrismIds],
-      seenEnvelopeIds: [...this.seenEnvelopeIds].slice(-300),
+      seenEnvelopeIds: [...this.seenEnvelopeIds].slice(-RUNTIME_LIMITS.maxSeenEnvelopeIds),
+      seenWalkVersion: SEEN_WALK_VERSION,
       pendingJoinDropRecordB64: this.pendingJoinDropRecordB64,
       prevEnvelopeRaw: this.prevEnvelopeRaw
         ? {
@@ -816,15 +828,35 @@ export class SandboxedProfileRuntime {
           peerState.lastHeadSeq = Math.max(peerState.lastHeadSeq, headRes.envelope.sequence);
         }
 
-        // Walk `prev` chain oldest-first so approvals & thread setups arrive before messages
-        const walkDepth = this.pollCycleCount <= 2 ? 12 : 6;
-        const prevResults = await resolvePrevEnvelopes(
-          headRes,
-          this.seenEnvelopeIds,
-          walkDepth,
-          this.store,
-        );
-        const orderedResults = [...prevResults, headRes];
+        // Walk the `prev` chain back to the last envelope already processed (or to the invite,
+        // for a new helper), oldest-first, so an approval stays reachable however many
+        // messages follow it. Nothing older than the head is marked processed until the walk
+        // reaches that point.
+        const walk: { chain: PeerMailboxPollResult[]; end: string } = await walkPrevChain(headRes, this.seenEnvelopeIds, {
+          maxDepth: RUNTIME_LIMITS.prevWalkMaxDepth,
+          notBeforeMs: this.historyWindowStartMs(),
+          store: this.store,
+        });
+        const walkKey = `${headRes.peerPrismId}:${headRes.envelope.envelopeId}`;
+        if (walk.end === 'unreadable') {
+          const attempts = (this.unreadableWalks.get(walkKey) ?? 0) + 1;
+          this.unreadableWalks.set(walkKey, attempts);
+          if (attempts < RUNTIME_LIMITS.prevWalkRetries) {
+            // The head is applied now (a revocation is never delayed); the older history is read
+            // again next cycle, before anything older than the head counts as processed.
+            this.addLog('warn', 'ipns', `History of ${headRes.peerLabel} not fully read; retrying`, `attempt ${attempts}`);
+            walk.chain = [];
+          } else {
+            this.addLog('warn', 'ipns', `History of ${headRes.peerLabel} partly unreadable; reading what was reached`, `${walk.chain.length} envelopes`);
+            this.unreadableWalks.delete(walkKey);
+          }
+        } else {
+          this.unreadableWalks.delete(walkKey);
+          if (walk.end === 'depth') {
+            this.addLog('warn', 'ipns', `History of ${headRes.peerLabel} exceeds the walk bound`, `${walk.chain.length} envelopes read`);
+          }
+        }
+        const orderedResults = [...walk.chain, headRes];
 
         for (const item of orderedResults) {
           const envId = item.envelope?.envelopeId;
@@ -858,6 +890,12 @@ export class SandboxedProfileRuntime {
     } finally {
       this.pollInFlight = false;
     }
+  }
+
+  /** A helper's history starts at its invite: nothing issued before it can be addressed to it. */
+  private historyWindowStartMs(): number | undefined {
+    const issued = Date.parse(this.invite.issuedAt);
+    return Number.isFinite(issued) ? issued - HISTORY_SKEW_MS : undefined;
   }
 
   /**

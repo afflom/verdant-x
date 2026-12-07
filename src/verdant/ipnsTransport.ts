@@ -760,17 +760,38 @@ export async function resolvePrevEnvelopes(
   maxDepth = 3,
   store: VerdantClientStore = verdantStore,
 ): Promise<PeerMailboxPollResult[]> {
+  return (await walkPrevChain(headResult, seenEnvelopeIds, { maxDepth, store })).chain;
+}
+
+/** How a walk back through a mailbox's `prev` chain ended. */
+export type PrevWalkEnd = 'chain-start' | 'seen' | 'before-window' | 'depth' | 'unreadable';
+
+/**
+ * Walks a mailbox's `prev` chain back from its head until it meets an envelope already
+ * processed, the start of the chain, or one issued before `notBeforeMs`. Every unseen
+ * envelope in between is returned oldest-first, so an approval followed by any number of
+ * other messages is still reached. `end` says why the walk stopped; 'unreadable' means a
+ * link could not be fetched or verified and the caller should retry before marking
+ * anything newer as processed.
+ */
+export async function walkPrevChain(
+  headResult: PeerMailboxPollResult,
+  seenEnvelopeIds: Set<string>,
+  opts: { maxDepth: number; notBeforeMs?: number; store?: VerdantClientStore },
+): Promise<{ chain: PeerMailboxPollResult[]; end: PrevWalkEnd }> {
+  const store = opts.store ?? verdantStore;
   const chain: PeerMailboxPollResult[] = [];
   let cursor = headResult.envelope;
+  let end: PrevWalkEnd = 'depth';
 
-  for (let depth = 0; depth < maxDepth; depth += 1) {
+  for (let depth = 0; depth < opts.maxDepth; depth += 1) {
     const prev = cursor?.payload?.prev;
-    if (!prev?.parts || prev.parts.length === 0) break;
-    if (prev.id && seenEnvelopeIds.has(prev.id)) break;
+    if (!prev?.parts || prev.parts.length === 0) { end = 'chain-start'; break; }
+    if (prev.id && seenEnvelopeIds.has(prev.id)) { end = 'seen'; break; }
 
     const start = performance.now();
     const resolved = await resolveIpnsParts(prev.parts, store);
-    if (!resolved.payload) break;
+    if (!resolved.payload) { end = 'unreadable'; break; }
 
     try {
       const rawEnv = JSON.parse(textDecoder.decode(resolved.payload)) as {
@@ -788,9 +809,14 @@ export async function resolvePrevEnvelopes(
         expectedSender: headResult.peerPrismId,
         pinnedKey: headResult.envelope?.signerKey,
       });
-      if (!prevAuth.ok) break;
+      if (!prevAuth.ok) { end = 'unreadable'; break; }
       const envId = rawEnv.envelopeId ?? rawEnv.id ?? prev.id ?? 'env-prev';
-      if (seenEnvelopeIds.has(envId)) break;
+      if (seenEnvelopeIds.has(envId)) { end = 'seen'; break; }
+      const issuedMs = Date.parse(rawEnv.issuedAt ?? '');
+      if (opts.notBeforeMs !== undefined && Number.isFinite(issuedMs) && issuedMs < opts.notBeforeMs) {
+        end = 'before-window';
+        break;
+      }
 
       const env: DecodedVerdantEnvelope = {
         signerKey: prevAuth.signerKey,
@@ -845,11 +871,12 @@ export async function resolvePrevEnvelopes(
 
       cursor = env;
     } catch {
+      end = 'unreadable';
       break;
     }
   }
 
   // Return oldest-first so thread events ingest in chronological order
-  return chain.reverse();
+  return { chain: chain.reverse(), end };
 }
 

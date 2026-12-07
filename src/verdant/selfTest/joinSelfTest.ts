@@ -184,8 +184,17 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
     }
     const authz = await O.createSignedHelperAuthorization({ ownerIdentity: ownerId, joinRequest: joinReq, revokedPrismIds: new Set() });
     await ownerPublish({ type: O.HELPER_AUTHORIZATION_SCHEMA, helperAuthorization: authz });
+    // The owner keeps talking before the helper next polls (a busy VerdantUI user adds the helper
+    // to rooms and chats on): the approval ends up many links back in the prev chain.
+    {
+      const room = { [ownerId.prismId]: ownerHpkeB64 };
+      for (let i = 0; i < 20; i += 1) {
+        const chat = await O.sealChatPayload({ threadId: 'thr-elsewhere02', senderPrismId: ownerId.prismId, innerPayload: { type: 'verdant/thread-event/1', note: `chatter ${i}` }, recipientHpkeKeys: room });
+        await ownerPublish({ type: 'verdant/encrypted-chat/1', sealedChat: chat }, 'mls-ciphertext');
+      }
+    }
     await runtime.runPollCycle();
-    check('helper becomes linked after owner approval', snap().approvalStatus === 'linked' && snap().authorizationGrantId === authz.grantId, snap().approvalStatus);
+    check('helper becomes linked after owner approval, 20 messages back', snap().approvalStatus === 'linked' && snap().authorizationGrantId === authz.grantId, snap().approvalStatus);
 
     // 3. What is expected of a helper in a thread. Each check names its source.
     //    VUI-PAIRED-CHAT-PUSH-01: an approved helper exchanges sealed chat and acknowledges with a visible

@@ -24,6 +24,7 @@ export const RUNTIME_LIMITS = {
   maxCachedWitnesses: 64,
   maxDecompressedArtifactBytes: 2 * 1024 * 1024, // 2 MiB gzip-bomb guard
   maxHandledEventIds: 800,
+  maxSeenEnvelopeIds: 600,
   maxTrackedWorkItems: 48,
   maxLogs: 120,
   maxWakes: 36,
@@ -35,6 +36,8 @@ export const RUNTIME_LIMITS = {
   ipnsMaxPartsPerEnvelope: 24,
   maxConcurrentPeerPolls: 6,
   maxPollPeersPerCycle: 16,
+  prevWalkMaxDepth: 256,
+  prevWalkRetries: 3,
   circuitBreakerFailureThreshold: 3,
   circuitBreakerBaseBackoffMs: 30_000,
   circuitBreakerMaxBackoffMs: 300_000,
