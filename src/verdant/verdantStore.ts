@@ -26,6 +26,8 @@ import { RUNTIME_LIMITS, RUNTIME_META } from './runtimeConfig';
 import type { PersistedRefinementState } from './selfRefiner';
 
 const DB_NAME = RUNTIME_META.storageDbName;
+/** Longest a part-cache read may wait on IndexedDB before it is treated as a miss. */
+const PART_CACHE_READ_MS = 1_500;
 const DB_VERSION = 1;
 
 const STORE_KV = 'kv';
@@ -391,11 +393,13 @@ export class VerdantClientStore {
     }
     if (!this.db) return null;
     try {
+      // A cache read that a busy origin leaves pending counts as a miss.
       const val = await new Promise<Uint8Array | undefined>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(undefined), PART_CACHE_READ_MS);
         const tx = this.db!.transaction(STORE_IPNS_PARTS, 'readonly');
         const req = tx.objectStore(STORE_IPNS_PARTS).get(ipnsName);
-        req.onsuccess = () => resolve(req.result as Uint8Array | undefined);
-        req.onerror = () => reject(req.error);
+        req.onsuccess = () => { clearTimeout(timer); resolve(req.result as Uint8Array | undefined); };
+        req.onerror = () => { clearTimeout(timer); reject(req.error); };
       });
       if (val && val.byteLength > 0) {
         this.cachePartInMemory(ipnsName, val);

@@ -123,6 +123,58 @@ try {
   await p3.reload();
   check('the helper is recovered when the profile registry is lost', await until(async () => /1 Sandboxed Profile/i.test(await p3.innerText('body')) && /Awaiting Human Approval/i.test(await p3.innerText('body')), 60000));
 }
+
+// A busy owner mailbox read through a part cache whose IndexedDB reads never answer (a busy origin):
+// the poll cycle must not wedge, and the approval, many messages back, must still link the helper.
+{
+  const records = new Map();
+  const R = 'https://delegated-ipfs.dev/routing/v1/ipns/';
+  const ctx4 = await browser.newContext();
+  await ctx4.addInitScript(() => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (...a) {
+      if (this.name === 'ipns_parts') return {}; // a request that never fires
+      return get.apply(this, a);
+    };
+  });
+  await ctx4.route('**/*', async (route) => {
+    const req = route.request(); const u = req.url();
+    if (u.startsWith('http://localhost:')) return route.continue();
+    if (!u.startsWith(R)) return route.abort();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    const name = decodeURIComponent(u.slice(R.length).split('?')[0]);
+    if (req.method() === 'PUT') { records.set(name, req.postDataBuffer()); return route.fulfill({ status: 200, headers: cors }); }
+    const rec = records.get(name);
+    return rec ? route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/vnd.ipfs.ipns-record' }, body: rec }) : route.fulfill({ status: 404, headers: cors, body: 'x' });
+  });
+  const fetchImpl = async (input, init) => {
+    const name = decodeURIComponent(String(input).slice(R.length).split('?')[0]);
+    if (init?.method === 'PUT') { records.set(name, Buffer.from(init.body)); return new Response(null, { status: 200 }); }
+    const rec = records.get(name);
+    return rec ? new Response(rec, { status: 200 }) : new Response('x', { status: 404 });
+  };
+  const mbx4 = await O.createEd25519IpnsKeypair();
+  const hp4 = await O.PushEngine.x25519Generate();
+  const ownerHpke4 = O.PushEngine.b64u(hp4.pk);
+  const inv4 = await O.createHelperInviteLink({ ownerIdentity: ownerId, ownerIpnsMailbox: mbx4.ipnsName, ownerHpkePublicKey: ownerHpke4, label: 'busy-check', scopes: ['chat'], releaseSourceUrl: 'https://example.invalid/mcp', baseUrl: 'https://afflom.github.io/VerdantUI/' });
+  const writer = new O.VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev', fetchImpl, initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: mbx4, sequence: 0 } });
+  const publish = (relayPayload, payloadKind, destinationKeyId) => writer.publishEnvelope(ownerId, { destinationKeyId, payloadKind, payload: { relayPayload } });
+  const p4 = await ctx4.newPage();
+  const b4 = async () => (await p4.innerText('body')).replace(/\s+/g, ' ');
+  await p4.goto(url);
+  await p4.fill('#verdant-helper-join-token', inv4.url);
+  await p4.click('button[type=submit]');
+  await until(() => records.has(inv4.payload.card.joinDropIpnsName), 30000);
+  const drop = await O.verifyAndDecodeIpnsV2Record(inv4.payload.card.joinDropIpnsName, new Uint8Array(records.get(inv4.payload.card.joinDropIpnsName)));
+  const jr = JSON.parse(new TextDecoder().decode(drop.embeddedBytes)).payload.relayPayload.helperJoinRequest;
+  const authz = await O.createSignedHelperAuthorization({ ownerIdentity: ownerId, joinRequest: jr, revokedPrismIds: new Set() });
+  await publish({ type: O.HELPER_AUTHORIZATION_SCHEMA, helperAuthorization: authz }, 'catalog-pin', jr.helperPrismId);
+  for (let i = 0; i < 10; i += 1) {
+    const chat = await O.sealChatPayload({ threadId: 'thr-busy0001', senderPrismId: ownerId.prismId, innerPayload: { type: 'verdant/thread-event/1', note: 'x'.repeat(5000) }, recipientHpkeKeys: { [ownerId.prismId]: ownerHpke4 } });
+    await publish({ type: 'verdant/encrypted-chat/1', sealedChat: chat }, 'mls-ciphertext', 'thr-busy0001');
+  }
+  check('a helper on a busy owner mailbox links although its part cache never answers', await until(async () => (await b4()).includes(authz.grantId), 120000));
+}
 await browser.close(); server.close();
 if (failures.length) { console.error(failures.join('; ')); process.exit(1); }
 console.log('All stuck-join checks passed.');

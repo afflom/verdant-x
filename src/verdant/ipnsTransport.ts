@@ -459,7 +459,8 @@ export async function fetchIpnsRawRecord(
           routers.map((r) => fetchIpnsRecordFromRouter(r, encoded, timeoutMs)),
         ).catch(() => null);
         if (record) {
-          await store.putIpnsPart(ipnsName, record);
+          // The part cache is an optimisation: never wait on storage to hand the bytes back.
+          void store.putIpnsPart(ipnsName, record).catch(() => undefined);
           return { bytes: record, cacheHit: false };
         }
         return { bytes: null, cacheHit: false };

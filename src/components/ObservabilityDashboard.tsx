@@ -280,7 +280,7 @@ function SandboxedProfilePanel({ profile }: { profile: HelperProfileSnapshot }) 
               <p className="mt-2.5 text-xs leading-relaxed text-[#6B7280]">
                 {profile.approvalStatus === 'linked'
                   ? 'Add this helper to any thread in VerdantUI. It will decrypt incoming HPKE messages and coordinate autonomously.'
-                  : `Polling owner mailbox ${profile.ownerIpnsMailbox.slice(0, 18)}… for signed authorization (cycle #${metrics.pollCycleCount}).`}
+                  : `Polling owner mailbox ${profile.ownerIpnsMailbox.slice(0, 18)}… for signed authorization (cycle #${metrics.pollCycleCount}${metrics.pollStage && metrics.pollStage !== 'idle' ? `, ${metrics.pollStage}` : ''}).`}
               </p>
             ) : (
               <ul className="mt-2.5 space-y-2 text-xs">
@@ -524,7 +524,7 @@ function SandboxedProfilePanel({ profile }: { profile: HelperProfileSnapshot }) 
                 Isolated Sandbox Execution Log
               </h3>
               <span className="font-mono text-[11px] text-[#6B7280] tabular-nums">
-                Poll #{metrics.pollCycleCount} · Last {formatTime(metrics.lastPollAt)}
+                Poll #{metrics.pollCycleCount}{metrics.pollStage && metrics.pollStage !== 'idle' ? ` (${metrics.pollStage})` : ''} · Last {formatTime(metrics.lastPollAt)}
               </span>
             </div>
             <div className="mt-3 max-h-[260px] divide-y divide-[#1F2937] overflow-y-auto">

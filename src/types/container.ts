@@ -691,6 +691,8 @@ export interface HelperProfileMetrics {
   publishedCount: number;
   decryptedCount: number;
   pollCycleCount: number;
+  /** What the running poll cycle is doing ('idle' between cycles). */
+  pollStage: string;
   lastPollAt: string | null;
   nextPollAt: string | null;
   cachedIpnsParts: number;

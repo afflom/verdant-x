@@ -85,6 +85,8 @@ const LINKED_POLL_MS = 15_000;
 const MAX_LOGS = 60;
 const MAX_WAKES = 40;
 const SEEN_WALK_VERSION = 2;
+/** Longest a poll cycle may run before the next one starts regardless. */
+const POLL_CYCLE_BUDGET_MS = 45_000;
 /** Envelopes issued this long before the invite are outside a helper's history (clock skew allowance). */
 const HISTORY_SKEW_MS = 10 * 60_000;
 
@@ -252,6 +254,8 @@ export class SandboxedProfileRuntime {
 
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private pollInFlight = false;
+  /** What the current poll cycle is doing, so a stall can say where it is. */
+  private pollStage = 'idle';
   private disposed = false;
 
   private constructor(params: {
@@ -720,7 +724,30 @@ export class SandboxedProfileRuntime {
     this.pollInFlight = true;
     this.pollCycleCount += 1;
     this.lastPollAt = new Date().toISOString();
+    this.pollStage = 'starting';
+    this.emitChange();
+    const cycle = this.pollCycleCount;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      // A cycle may never hold polling hostage: a storage call or fetch that never settles in a
+      // busy browser is reported with the step it stalled in, and the next cycle runs anyway.
+      const outcome = await Promise.race([
+        this.pollCycleBody().then(() => 'done' as const),
+        new Promise<'stalled'>((resolve) => {
+          timer = setTimeout(() => resolve('stalled'), POLL_CYCLE_BUDGET_MS);
+        }),
+      ]);
+      if (outcome === 'stalled') {
+        this.addLog('warn', 'ipns', `Poll cycle #${cycle} stalled while ${this.pollStage}; continuing with the next cycle`);
+        this.emitChange();
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.pollInFlight = false;
+    }
+  }
 
+  private async pollCycleBody(): Promise<void> {
     try {
       let stateMutated = false;
 
@@ -803,6 +830,7 @@ export class SandboxedProfileRuntime {
         }
       }
 
+      this.pollStage = 'reading mailbox heads';
       const results: PeerMailboxPollResult[] =
         pollTargets.length === 1
           ? [await pollPeerMailboxDirect(pollTargets[0], this.store)]
@@ -832,6 +860,7 @@ export class SandboxedProfileRuntime {
         // for a new helper), oldest-first, so an approval stays reachable however many
         // messages follow it. Nothing older than the head is marked processed until the walk
         // reaches that point.
+        this.pollStage = `reading ${headRes.peerLabel}'s history`;
         const walk: { chain: PeerMailboxPollResult[]; end: string } = await walkPrevChain(headRes, this.seenEnvelopeIds, {
           maxDepth: RUNTIME_LIMITS.prevWalkMaxDepth,
           notBeforeMs: this.historyWindowStartMs(),
@@ -857,6 +886,7 @@ export class SandboxedProfileRuntime {
           }
         }
         const orderedResults = [...walk.chain, headRes];
+        this.pollStage = `applying ${orderedResults.length} envelope(s) from ${headRes.peerLabel}`;
 
         for (const item of orderedResults) {
           const envId = item.envelope?.envelopeId;
@@ -876,19 +906,20 @@ export class SandboxedProfileRuntime {
       }
 
       if (stateMutated) {
+        this.pollStage = 'saving state';
         await this.persistState();
       }
+      this.pollStage = 'idle';
       this.emitChange();
     } catch (err) {
       this.addLog(
         'warn',
         'ipns',
-        'Isolated poll cycle encountered a transport error',
+        `Isolated poll cycle failed while ${this.pollStage}`,
         err instanceof Error ? err.message : String(err),
       );
+      this.pollStage = 'idle';
       this.emitChange();
-    } finally {
-      this.pollInFlight = false;
     }
   }
 
@@ -1794,6 +1825,7 @@ export class SandboxedProfileRuntime {
         publishedCount: this.publishedCount,
         decryptedCount: this.decryptedCount,
         pollCycleCount: this.pollCycleCount,
+        pollStage: this.pollStage,
         lastPollAt: this.lastPollAt,
         nextPollAt: this.nextPollAt,
         cachedIpnsParts: this.store.getCachedIpnsPartCount(),
