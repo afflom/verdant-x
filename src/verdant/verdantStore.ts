@@ -22,12 +22,12 @@ import type {
   WorkItemStatus,
 } from '../types/container';
 import type { InspectedWitness } from './artifactInspector';
-import { RUNTIME_LIMITS, RUNTIME_META } from './runtimeConfig';
+import { RUNTIME_PARAMS, RUNTIME_META } from './runtimeConfig';
 import type { PersistedRefinementState } from './selfRefiner';
 
 const DB_NAME = RUNTIME_META.storageDbName;
 /** Longest a part-cache read may wait on IndexedDB before it is treated as a miss. */
-const PART_CACHE_READ_MS = 1_500;
+const PART_CACHE_READ_MS = RUNTIME_PARAMS.partCacheReadMs;
 const DB_VERSION = 1;
 
 const STORE_KV = 'kv';
@@ -79,7 +79,7 @@ function mergeWorkItemsCrdt(existing: WorkItem[] = [], incoming: WorkItem[] = []
   }
   return [...byKey.values()]
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, RUNTIME_LIMITS.maxTrackedWorkItems);
+    .slice(0, RUNTIME_PARAMS.maxTrackedWorkItems);
 }
 
 function mergeWakesCrdt(existing: WakeRecord[] = [], incoming: WakeRecord[] = []): WakeRecord[] {
@@ -92,7 +92,7 @@ function mergeWakesCrdt(existing: WakeRecord[] = [], incoming: WakeRecord[] = []
   }
   return [...byId.values()]
     .sort((a, b) => b.completedAt.localeCompare(a.completedAt))
-    .slice(0, RUNTIME_LIMITS.maxWakes);
+    .slice(0, RUNTIME_PARAMS.maxWakes);
 }
 
 function mergeIntentCountsCrdt(
@@ -121,7 +121,7 @@ function mergeWitnessesCrdt(
   }
   return [...byId.values()]
     .sort((a, b) => b.at.localeCompare(a.at))
-    .slice(0, RUNTIME_LIMITS.maxCachedWitnesses);
+    .slice(0, RUNTIME_PARAMS.maxCachedWitnesses);
 }
 
 function mergeProjectContextsCrdt(
@@ -209,7 +209,7 @@ export class VerdantClientStore {
           }
           // A busy origin (VerdantUI shares it) can take seconds to open; falling back to memory
           // too early silently loses the helper on reload.
-        }, 20_000);
+        }, RUNTIME_PARAMS.storageOpenTimeoutMs);
 
         const finishResolve = (db: IDBDatabase) => {
           if (settled) return;
@@ -244,7 +244,7 @@ export class VerdantClientStore {
       this.usingIdb = true;
       await Promise.race([
         this.hydrateMemoryCaches(),
-        new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+        new Promise<void>((resolve) => setTimeout(resolve, RUNTIME_PARAMS.storageHydrateTimeoutMs)),
       ]);
     } catch {
       this.usingIdb = false;
@@ -264,8 +264,8 @@ export class VerdantClientStore {
 
     // Enforce bounded LRU ceiling (count + total bytes)
     while (
-      this.memParts.size > RUNTIME_LIMITS.maxMemParts ||
-      (this.memPartBytes > RUNTIME_LIMITS.maxMemPartBytes && this.memParts.size > 1)
+      this.memParts.size > RUNTIME_PARAMS.maxMemParts ||
+      (this.memPartBytes > RUNTIME_PARAMS.maxMemPartBytes && this.memParts.size > 1)
     ) {
       const oldestKey = this.memParts.keys().next().value as string | undefined;
       if (!oldestKey) break;
@@ -283,10 +283,10 @@ export class VerdantClientStore {
     this.memEvents.set(ev.id, ev);
     this.sortedEventsCache = null;
 
-    if (this.memEvents.size > RUNTIME_LIMITS.maxMemEvents) {
+    if (this.memEvents.size > RUNTIME_PARAMS.maxMemEvents) {
       // Evict oldest by timestamp when cap exceeded
       const sortedAsc = [...this.memEvents.values()].sort((a, b) => a.at.localeCompare(b.at));
-      const excess = this.memEvents.size - RUNTIME_LIMITS.maxMemEvents;
+      const excess = this.memEvents.size - RUNTIME_PARAMS.maxMemEvents;
       for (let i = 0; i < excess; i += 1) {
         this.memEvents.delete(sortedAsc[i].id);
       }
@@ -301,14 +301,14 @@ export class VerdantClientStore {
         this.getAllFromStore<ThreadEventSummary>(STORE_EVENTS),
         this.getAllKeysFromStore(STORE_IPNS_PARTS),
       ]);
-      for (const p of peers.slice(0, RUNTIME_LIMITS.maxMemPeers)) {
+      for (const p of peers.slice(0, RUNTIME_PARAMS.maxMemPeers)) {
         if (p?.prismId) this.memPeers.set(p.prismId, p);
       }
       // Keep newest maxMemEvents in RAM
       const recentEvents = events
         .filter((e) => Boolean(e?.id))
         .sort((a, b) => b.at.localeCompare(a.at))
-        .slice(0, RUNTIME_LIMITS.maxMemEvents);
+        .slice(0, RUNTIME_PARAMS.maxMemEvents);
       for (const ev of recentEvents) {
         this.memEvents.set(ev.id, ev);
       }
@@ -453,7 +453,7 @@ export class VerdantClientStore {
       this.memPeers.delete(peer.prismId);
     }
     this.memPeers.set(peer.prismId, peer);
-    if (this.memPeers.size > RUNTIME_LIMITS.maxMemPeers) {
+    if (this.memPeers.size > RUNTIME_PARAMS.maxMemPeers) {
       const oldest = this.memPeers.keys().next().value as string | undefined;
       if (oldest) this.memPeers.delete(oldest);
     }
@@ -529,7 +529,7 @@ export class VerdantClientStore {
 
     const mergedHandled = [
       ...new Set([...(existing?.handledEventIds ?? []), ...incoming.handledEventIds]),
-    ].slice(-RUNTIME_LIMITS.maxHandledEventIds);
+    ].slice(-RUNTIME_PARAMS.maxHandledEventIds);
 
     const mergedWakes = mergeWakesCrdt(existing?.wakes, incoming.wakes);
     const mergedWork = mergeWorkItemsCrdt(existing?.workItems, incoming.workItems);

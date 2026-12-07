@@ -8,6 +8,8 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+const ROUTER = JSON.parse(readFileSync(new URL('../../model/transport-routes.json', import.meta.url), 'utf8')).routes.find((r) => r.kind === 'delegated-routing' && r.operations.includes('ipns:write')).url;
 import * as O from '../../src/verdant/selfTest/verdantui-oracle.mjs';
 
 const DIST = fileURLToPath(new URL('../../dist-test', import.meta.url));
@@ -39,7 +41,7 @@ const ctx = await browser.newContext();
 await ctx.route('**/*', (route) => {
   const u = route.request().url();
   if (u.startsWith(`http://localhost:`)) return route.continue();
-  if (!u.startsWith('https://delegated-ipfs.dev/')) return route.abort();
+  if (!u.startsWith(ROUTER + '/')) return route.abort();
   if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
   if (hang) return; // never answers
   return route.fulfill({ status: route.request().method() === 'GET' ? 404 : 200, headers: cors, body: 'x' });
@@ -76,7 +78,7 @@ try {
   await ctx2.route('**/*', (route) => {
     const u = route.request().url();
     if (u.startsWith('http://localhost:')) return route.continue();
-    if (!u.startsWith('https://delegated-ipfs.dev/')) return route.abort();
+    if (!u.startsWith(ROUTER + '/')) return route.abort();
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     return route.fulfill({ status: route.request().method() === 'GET' ? 404 : 200, headers: cors, body: 'x' });
   });
@@ -107,7 +109,7 @@ try {
   await ctx3.route('**/*', (route) => {
     const u = route.request().url();
     if (u.startsWith('http://localhost:')) return route.continue();
-    if (!u.startsWith('https://delegated-ipfs.dev/')) return route.abort();
+    if (!u.startsWith(ROUTER + '/')) return route.abort();
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     return route.fulfill({ status: route.request().method() === 'GET' ? 404 : 200, headers: cors, body: 'x' });
   });
@@ -128,7 +130,7 @@ try {
 // the poll cycle must not wedge, and the approval, many messages back, must still link the helper.
 {
   const records = new Map();
-  const R = 'https://delegated-ipfs.dev/routing/v1/ipns/';
+  const R = ROUTER + '/routing/v1/ipns/';
   const ctx4 = await browser.newContext();
   await ctx4.addInitScript(() => {
     const get = IDBObjectStore.prototype.get;
@@ -157,7 +159,7 @@ try {
   const hp4 = await O.PushEngine.x25519Generate();
   const ownerHpke4 = O.PushEngine.b64u(hp4.pk);
   const inv4 = await O.createHelperInviteLink({ ownerIdentity: ownerId, ownerIpnsMailbox: mbx4.ipnsName, ownerHpkePublicKey: ownerHpke4, label: 'busy-check', scopes: ['chat'], releaseSourceUrl: 'https://example.invalid/mcp', baseUrl: 'https://afflom.github.io/VerdantUI/' });
-  const writer = new O.VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev', fetchImpl, initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: mbx4, sequence: 0 } });
+  const writer = new O.VerdantIpnsMailboxClient({ routingUrl: ROUTER, fetchImpl, initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: mbx4, sequence: 0 } });
   const publish = (relayPayload, payloadKind, destinationKeyId) => writer.publishEnvelope(ownerId, { destinationKeyId, payloadKind, payload: { relayPayload } });
   const p4 = await ctx4.newPage();
   const b4 = async () => (await p4.innerText('body')).replace(/\s+/g, ' ');

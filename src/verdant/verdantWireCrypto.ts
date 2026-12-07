@@ -18,6 +18,7 @@ import { expand as hkdfExpand, extract as hkdfExtract } from '@noble/hashes/hkdf
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils.js';
 
+import { RUNTIME_PARAMS } from './runtimeConfig';
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -25,8 +26,8 @@ const BASE32_ALPHA = 'abcdefghijklmnopqrstuvwxyz234567';
 const BASE36_ALPHA = '0123456789abcdefghijklmnopqrstuvwxyz';
 
 export const VERDANT_HPKE_SUITE = 'DHKEM(X25519,HKDF-SHA256)/HKDF-SHA256/ChaCha20Poly1305';
-export const MAX_IPNS_INLINE_BYTES = 3_800;
-export const MAX_IPNS_PART_BYTES = 4_600;
+export const MAX_IPNS_INLINE_BYTES = RUNTIME_PARAMS.ipnsInlineBytes;
+export const MAX_IPNS_PART_BYTES = RUNTIME_PARAMS.ipnsPartBytes;
 
 export interface EcP256PublicJwk {
   kty: 'EC';
@@ -268,8 +269,8 @@ export function buildSignedIpnsV2Record(params: {
   ttlSeconds?: number;
   validityHours?: number;
 }): Uint8Array {
-  const ttlNs = BigInt(Math.max(10, params.ttlSeconds ?? 60)) * 1_000_000_000n;
-  const validityDate = new Date(Date.now() + (params.validityHours ?? 24) * 3_600_000);
+  const ttlNs = BigInt(Math.max(RUNTIME_PARAMS.ipnsMinTtlSeconds, params.ttlSeconds ?? RUNTIME_PARAMS.ipnsRecordTtlSeconds)) * 1_000_000_000n;
+  const validityDate = new Date(Date.now() + (params.validityHours ?? RUNTIME_PARAMS.ipnsRecordValidityHours) * 3_600_000);
   const validityBytes = textEncoder.encode(formatRfc3339NanoUtc(validityDate));
   const valuePathBytes = textEncoder.encode(encodeInlineIdentityCidPath(params.valueBytes));
 

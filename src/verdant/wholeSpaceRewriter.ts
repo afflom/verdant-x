@@ -63,9 +63,10 @@ import {
   type WorkflowReviewSuite,
 } from './workflowQualification';
 
+import { RUNTIME_PARAMS } from './runtimeConfig';
 export const ASSISTANT_WEIGHTS_SCHEMA = 'verdant/assistant-weights-manifest/2' as const;
-export const MAX_COMPACT_REPLY_CHARS = 780;
-export const MAX_ANALYTICAL_REPLY_CHARS = 1520;
+export const MAX_COMPACT_REPLY_CHARS = RUNTIME_PARAMS.maxCompactReplyChars;
+export const MAX_ANALYTICAL_REPLY_CHARS = RUNTIME_PARAMS.maxAnalyticalReplyChars;
 
 export interface ProjectRoutingSignature {
   readonly projectId: string;
@@ -957,10 +958,10 @@ export class WholeSpaceWeightRewriter implements AdmissibleWorkflowRuntime {
       'REFUSAL-WILDCARD-GRANT',
       () =>
         validateStewardGrant({
-          subject: 'prism:candidate-01',
+          subject: `prism:${sha256Hex('PD-WILDCARD-STEWARD:subject').slice(0, 16)}`,
           context: 'releases',
           actions: ['*'],
-          grantedBy: ['prism:steward-01'],
+          grantedBy: [`prism:${sha256Hex('PD-WILDCARD-STEWARD:granter').slice(0, 16)}`],
           threshold: 2,
         }).refusalCode ?? 'ADMITTED',
     );
@@ -1357,23 +1358,16 @@ export class WholeSpaceWeightRewriter implements AdmissibleWorkflowRuntime {
       }
 
       if (typeof globalThis.crypto?.subtle?.generateKey !== 'function') {
-        const fallbackOutcome: QualificationOutcome = {
-          state: 'matched',
-          releaseId: `verdant-studio-gen-${this.contextGeneration}`,
-          guestAddress: `blake3:${sha256Hex('verdant-studio-whole-space-guest-v2')}`,
-          manifestSha256: rb.manifestSha256,
-          suiteSha256: sha256Hex(canonicalJson(WORKFLOW_ADMISSION_SUITE)),
-          passedCases: WORKFLOW_ADMISSION_SUITE.cases.length,
-          command: 'local-fips-readback',
-        };
-        this.lastQualification = fallbackOutcome;
-        this.qualificationState = 'matched';
-        this.behaviorReceiptVerified = true;
-        return fallbackOutcome;
+        // No WebCrypto, no qualification: it is reported as pending, never as matched.
+        const unavailable: QualificationOutcome = { state: 'pending', reason: 'WebCrypto is unavailable in this browser' };
+        this.lastQualification = unavailable;
+        this.qualificationState = 'pending';
+        this.behaviorReceiptVerified = false;
+        return unavailable;
       }
 
       const suiteSha256 = await workflowSuiteSha256(WORKFLOW_ADMISSION_SUITE);
-      const assessor = await createBrowserAssessorAuthority('prism:verdant-studio-assessor');
+      const assessor = await createBrowserAssessorAuthority();
       const receipt = await signBehaviorReceipt(
         {
           schema: 'verdant/contribution-behavior-receipt/1',
@@ -1385,7 +1379,7 @@ export class WholeSpaceWeightRewriter implements AdmissibleWorkflowRuntime {
         assessor.privateKey,
       );
 
-      const guestAddress = `blake3:${sha256Hex('verdant-studio-whole-space-guest-v2')}`;
+      const guestAddress = `blake3:${sha256Hex(`guest:${rb.weightsSha256}`)}`;
       const approvedPolicy: ApprovedContributionPolicy = {
         releaseId: `verdant-studio-gen-${this.contextGeneration}`,
         workflowManifestSha256: rb.manifestSha256,

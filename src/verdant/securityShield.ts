@@ -48,17 +48,14 @@ const SENSITIVE_PATTERNS: Array<{ label: string; regex: RegExp; replacement: str
  * Strips any query string, hash fragment, or userinfo from the browser origin
  * so sensitive URL parameters never leak into snapshots or telemetry.
  */
-export function sanitizePublicOrigin(rawOrigin?: string): string {
-  const candidate =
-    rawOrigin ??
-    (typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'https://static.verdant.local');
+export function sanitizePublicOrigin(rawOrigin?: string): string | null {
+  const candidate = rawOrigin ?? (typeof window !== 'undefined' ? window.location?.origin : undefined);
+  if (!candidate) return null;
   try {
     const url = new URL(candidate);
     return `${url.protocol}//${url.host}`;
   } catch {
-    return 'https://static.verdant.local';
+    return null;
   }
 }
 

@@ -172,7 +172,7 @@ export function signP256Digest(p256PrivateKey: Uint8Array, digest: string): stri
 
 /**
  * Extracts the base64url `helper-invite` payload from:
- * - Full VerdantUI URL: `https://afflom.github.io/VerdantUI/#helper-invite=<b64url>`
+ * - Full VerdantUI URL: `<VerdantUI origin>/#helper-invite=<b64url>`
  * - Fragment: `#helper-invite=<b64url>`
  * - Parameter string: `helper-invite=<b64url>`
  * - CLI command snippet containing `--join <url>`

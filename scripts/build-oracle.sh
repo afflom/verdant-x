@@ -10,3 +10,4 @@ OUT="$(dirname "$0")/../src/verdant/selfTest/verdantui-oracle.mjs"
   --banner:js="// Generated from afflom/VerdantUI @ $REV (Apache-2.0) by scripts/build-oracle.sh. Do not edit." \
   --outfile="$OUT"
 echo "oracle built from VerdantUI $REV -> $OUT"
+node "$(dirname "$0")/extract-transport-routes.mjs"

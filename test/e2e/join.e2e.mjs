@@ -8,6 +8,8 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+const ROUTER = JSON.parse(readFileSync(new URL('../../model/transport-routes.json', import.meta.url), 'utf8')).routes.find((r) => r.kind === 'delegated-routing' && r.operations.includes('ipns:write')).url;
 
 const DIST = fileURLToPath(new URL('../../dist-test', import.meta.url));
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
@@ -31,7 +33,7 @@ const outside = [];
 await ctx.route('**/*', (route) => {
   const url = route.request().url();
   if (url.startsWith(`http://localhost:${port}/`)) return route.continue();
-  if (url.startsWith('https://delegated-ipfs.dev/routing/v1/ipns/')) {
+  if (url.startsWith(ROUTER + '/routing/v1/ipns/')) {
     return route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: 'not found' });
   }
   outside.push(url);

@@ -1,0 +1,73 @@
+{
+  "schema": "verdant-x/transport-routes/1",
+  "generatedFrom": "Generated from afflom/VerdantUI @ b1bd7ff14859259d047a73c16d3de03c4421fa20 (Apache-2.0) by scripts/build-oracle.sh. Do not edit. (model/verdant-bootstrap.json transportRoutes)",
+  "routes": [
+    {
+      "id": "delegated-ipfs",
+      "label": "Public Directory (delegated-ipfs.dev)",
+      "url": "https://delegated-ipfs.dev",
+      "kind": "delegated-routing",
+      "operations": [
+        "ipns:read",
+        "ipns:write",
+        "providers:read"
+      ],
+      "failureDomain": "shipyard-delegated-routing",
+      "throttleScope": "scope:delegated-ipfs.dev",
+      "operator": "IPFS Shipyard",
+      "evidencedWrite": true,
+      "authorized": true,
+      "policyAllowed": true
+    },
+    {
+      "id": "dweb-link",
+      "label": "Public Gateway (dweb.link)",
+      "url": "https://dweb.link",
+      "kind": "trustless-gateway",
+      "operations": [
+        "ipns:read",
+        "car:read",
+        "block:read"
+      ],
+      "failureDomain": "protocol-labs-kubo-gateway",
+      "throttleScope": "scope:dweb.link",
+      "operator": "Protocol Labs",
+      "evidencedWrite": false,
+      "authorized": true,
+      "policyAllowed": true
+    },
+    {
+      "id": "trustless-gateway",
+      "label": "Public Gateway (trustless-gateway.link)",
+      "url": "https://trustless-gateway.link",
+      "kind": "trustless-gateway",
+      "operations": [
+        "ipns:read",
+        "car:read",
+        "block:read"
+      ],
+      "failureDomain": "web3-storage-trustless",
+      "throttleScope": "scope:trustless-gateway.link",
+      "operator": "Web3.Storage",
+      "evidencedWrite": false,
+      "authorized": true,
+      "policyAllowed": true
+    },
+    {
+      "id": "inbrowser-link",
+      "label": "Public Gateway (inbrowser.link)",
+      "url": "https://inbrowser.link",
+      "kind": "trustless-gateway",
+      "operations": [
+        "ipns:read",
+        "car:read"
+      ],
+      "failureDomain": "helia-service-worker",
+      "throttleScope": "scope:inbrowser.link",
+      "operator": "IPFS Helia",
+      "evidencedWrite": false,
+      "authorized": true,
+      "policyAllowed": true
+    }
+  ]
+}

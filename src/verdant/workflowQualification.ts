@@ -825,7 +825,7 @@ export function createBrowserWorkflowQualification(deps: {
  * Generates an in-browser WebCrypto P-256 normative assessor binding (`prismpm/authority-binding/1`)
  * for local self-qualification and atomic weight-rewrite verification.
  */
-export async function createBrowserAssessorAuthority(bindingId = 'binding:verdant-studio-assessor-v1'): Promise<{
+export async function createBrowserAssessorAuthority(): Promise<{
   bindingId: string;
   bindingBytes: Uint8Array;
   bindingSha256: string;
@@ -840,6 +840,10 @@ export async function createBrowserAssessorAuthority(bindingId = 'binding:verdan
     ['sign', 'verify'],
   );
   const pubJwk = await crypto.subtle.exportKey('jwk', keyPair.publicKey);
+  // The binding is named by its own public key, so no name is chosen anywhere.
+  const bindingId = `binding:${await sha256BytesHex(
+    new TextEncoder().encode(`${String(pubJwk.x ?? '')}.${String(pubJwk.y ?? '')}`),
+  )}`;
   const doc: AuthorityBindingDocument = {
     schema: AUTHORITY_BINDING_SCHEMA,
     id: bindingId,

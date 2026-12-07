@@ -18,10 +18,10 @@ import type { InspectedWitness } from './artifactInspector';
 import {
   expandSubjectRefs,
   extractSubjectRefs,
-  RUNTIME_LIMITS,
+  RUNTIME_PARAMS,
 } from './runtimeConfig';
 
-const MAX_TRACKED_ITEMS = RUNTIME_LIMITS.maxTrackedWorkItems;
+const MAX_TRACKED_ITEMS = RUNTIME_PARAMS.maxTrackedWorkItems;
 
 function stripLeadingAddress(body: string, activeLabel: string): string {
   const trimmed = body.trim();

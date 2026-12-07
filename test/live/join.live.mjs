@@ -13,10 +13,12 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+const ROUTER = JSON.parse(readFileSync(new URL('../../model/transport-routes.json', import.meta.url), 'utf8')).routes.find((r) => r.kind === 'delegated-routing' && r.operations.includes('ipns:write')).url;
 import * as O from '../../src/verdant/selfTest/verdantui-oracle.mjs';
 
 const DIST = fileURLToPath(new URL('../../dist', import.meta.url));
-const R = 'https://delegated-ipfs.dev/routing/v1/ipns/';
+const R = ROUTER + '/routing/v1/ipns/';
 const te = new TextEncoder(), td = new TextDecoder();
 const failures = [];
 const check = (n, ok, d = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? ` — ${d}` : ''}`); if (!ok) failures.push(n); };
@@ -90,14 +92,14 @@ const reader = await (await browser.newContext()).newPage();
 await reader.goto(`${local}/verdant-x/`);
 const vuiPoll = (name) => reader.evaluate(async (n) => {
   const O = await import('/oracle.mjs');
-  window.vuiMailbox ??= new O.VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev' });
+  window.vuiMailbox ??= new O.VerdantIpnsMailboxClient({ routingUrl: ROUTER });
   const r = await window.vuiMailbox.pollPeerMailbox(n, { beforeMarkVerified: async () => {} });
   return { ids: r.envelopes.map((e) => e.id), requestIds: r.envelopes.map((e) => e.payload?.relayPayload?.helperJoinRequest?.requestId).filter(Boolean), refused: r.refused };
 }, name);
 // New envelopes on a mailbox, read and part-resolved by VerdantUI's client.
 const vuiRead = (name) => reader.evaluate(async (n) => {
   const O = await import('/oracle.mjs');
-  window.vuiMailbox ??= new O.VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev' });
+  window.vuiMailbox ??= new O.VerdantIpnsMailboxClient({ routingUrl: ROUTER });
   const r = await window.vuiMailbox.pollPeerMailbox(n, { beforeMarkVerified: async () => {} });
   const out = [];
   for (const e of r.envelopes) out.push({ env: e, relay: e.payload?.relayPayload ?? (await window.vuiMailbox.resolveRelayPayloadOrKeep(e)) ?? null });
@@ -146,7 +148,7 @@ try {
   const helperP = { prismId: jr.helperPrismId, label: jr.label, kind: 'agent', ipnsMailbox: jr.helperIpnsMailbox };
   const guestP = { prismId: guestId, label: 'guest', kind: 'human', ipnsMailbox: gMbx.ipnsName };
   const guestIdent = { prismId: guestId, privateKeyJwk: await crypto.subtle.exportKey('jwk', gk.privateKey), publicKeyJwk: { kty: 'EC', crv: 'P-256', x: gPub.x, y: gPub.y } };
-  const guestWriter = new O.VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev', initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: gMbx, sequence: 0 } });
+  const guestWriter = new O.VerdantIpnsMailboxClient({ routingUrl: ROUTER, initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: gMbx, sequence: 0 } });
   await guestWriter.publishEnvelope(guestIdent, { destinationKeyId: guestId, payloadKind: 'catalog-pin', payload: { relayPayload: { type: 'verdant/substrate-profile/1', profile: {
     schema: 'verdant/substrate-profile/1', prismId: guestId, label: 'Guest Self Label', kind: 'human', substrates: ['ipns-v2'], hpkePublicKey: gHB64,
     ipnsMailbox: gMbx.ipnsName, publicKeyJwk: guestIdent.publicKeyJwk, updatedAt: new Date().toISOString() } } } });

@@ -17,13 +17,13 @@ import type {
   WorkTrackerSummary,
 } from '../types/container';
 import { sha256Hex } from './crypto';
-import { RUNTIME_LIMITS } from './runtimeConfig';
+import { RUNTIME_PARAMS } from './runtimeConfig';
 import { wholeSpaceRewriter } from './wholeSpaceRewriter';
 
-const MAX_REFINEMENT_RECORDS = RUNTIME_LIMITS.maxRefinementRecords;
-const DEFAULT_COALESCE_MS = RUNTIME_LIMITS.defaultCoalesceMs;
-const MIN_COALESCE_MS = RUNTIME_LIMITS.minCoalesceMs;
-const MAX_COALESCE_MS = RUNTIME_LIMITS.maxCoalesceMs;
+const MAX_REFINEMENT_RECORDS = RUNTIME_PARAMS.maxRefinementRecords;
+const DEFAULT_COALESCE_MS = RUNTIME_PARAMS.coalesceDefaultMs;
+const MIN_COALESCE_MS = RUNTIME_PARAMS.coalesceMinMs;
+const MAX_COALESCE_MS = RUNTIME_PARAMS.coalesceMs;
 
 export interface PersistedRefinementState {
   cyclesRun: number;
@@ -202,12 +202,12 @@ export class TelemetrySelfRefiner {
     let targetCoalesce: number = DEFAULT_COALESCE_MS;
     let metricNote = '';
 
-    if (operationsTotal >= 6) {
+    if (operationsTotal >= RUNTIME_PARAMS.refinerMinOperations) {
       const faultRatio = refusalsTotal / operationsTotal;
-      if (faultRatio > 0.15 || p95LatencyMs > 1800) {
-        targetCoalesce = Math.min(MAX_COALESCE_MS, 5_000);
+      if (faultRatio > RUNTIME_PARAMS.refinerFaultRatioPercent / 100 || p95LatencyMs > RUNTIME_PARAMS.refinerSlowP95Ms) {
+        targetCoalesce = Math.min(MAX_COALESCE_MS, RUNTIME_PARAMS.refinerWidenMs);
         metricNote = `p95=${p95LatencyMs}ms, faults=${Math.round(faultRatio * 100)}% -> widen batch window`;
-      } else if (faultRatio === 0 && p95LatencyMs > 0 && p95LatencyMs <= 350) {
+      } else if (faultRatio === 0 && p95LatencyMs > 0 && p95LatencyMs <= RUNTIME_PARAMS.refinerFastP95Ms) {
         targetCoalesce = Math.max(MIN_COALESCE_MS, 2_200);
         metricNote = `p95=${p95LatencyMs}ms, 0% faults -> tighten response window`;
       }

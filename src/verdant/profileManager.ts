@@ -21,6 +21,7 @@ import {
 } from './profileRuntime';
 import { wholeSpaceRewriter } from './wholeSpaceRewriter';
 
+import { RUNTIME_PARAMS } from './runtimeConfig';
 const REGISTRY_DB_NAME = 'verdant-helper-profile-registry-v1';
 const REGISTRY_STORE = 'registry';
 const REGISTRY_IDS_KEY = 'profile_ids_v1';
@@ -62,7 +63,7 @@ class ProfileRegistryStorage {
               settled = true;
               reject(new Error('Registry IDB timeout'));
             }
-          }, 20_000);
+          }, RUNTIME_PARAMS.storageOpenTimeoutMs);
           const req = globalThis.indexedDB.open(REGISTRY_DB_NAME, 1);
           req.onupgradeneeded = () => {
             const db = req.result;
@@ -223,7 +224,7 @@ export class ProfileSandboxManager {
     this.profiles.set(runtime.profileId, runtime);
     await Promise.race([
       this.registry.saveProfileIds([...this.profiles.keys()]),
-      new Promise<void>((resolve) => setTimeout(resolve, 3_000)),
+      new Promise<void>((resolve) => setTimeout(resolve, RUNTIME_PARAMS.registrySaveTimeoutMs)),
     ]);
     this.invalidateAndEmit();
 

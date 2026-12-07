@@ -14,7 +14,7 @@
 
 import {
   IPNS_ROUTERS,
-  RUNTIME_LIMITS,
+  RUNTIME_PARAMS,
   type IpnsRouterConfig,
 } from './runtimeConfig';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -96,7 +96,7 @@ const inFlightParts = new Map<string, Promise<{ bytes: Uint8Array | null; cacheH
 function getRouterState(id: string): RouterHealthState {
   let st = routerHealth.get(id);
   if (!st) {
-    st = { successes: 0, failures: 0, consecutiveFailures: 0, ewmaMs: 500 };
+    st = { successes: 0, failures: 0, consecutiveFailures: 0, ewmaMs: RUNTIME_PARAMS.ewmaSeedMs };
     routerHealth.set(id, st);
   }
   return st;
@@ -136,7 +136,7 @@ export function isPeerCircuitOpen(
 ): boolean {
   const st = peerCircuits.get(buildCircuitKey(prismId, scopeKey));
   if (!st) return false;
-  return st.consecutiveFailures >= RUNTIME_LIMITS.circuitBreakerFailureThreshold && nowMs < st.nextEligibleAtMs;
+  return st.consecutiveFailures >= RUNTIME_PARAMS.circuitBreakerFailureThreshold && nowMs < st.nextEligibleAtMs;
 }
 
 export function recordPeerPollOutcome(
@@ -158,11 +158,11 @@ export function recordPeerPollOutcome(
   };
   const nextFailures = prev.consecutiveFailures + 1;
   let nextEligibleAtMs = 0;
-  if (nextFailures >= RUNTIME_LIMITS.circuitBreakerFailureThreshold) {
-    const exponent = Math.min(4, nextFailures - RUNTIME_LIMITS.circuitBreakerFailureThreshold);
+  if (nextFailures >= RUNTIME_PARAMS.circuitBreakerFailureThreshold) {
+    const exponent = Math.min(4, nextFailures - RUNTIME_PARAMS.circuitBreakerFailureThreshold);
     const backoff = Math.min(
-      RUNTIME_LIMITS.circuitBreakerMaxBackoffMs,
-      RUNTIME_LIMITS.circuitBreakerBaseBackoffMs * 2 ** exponent,
+      RUNTIME_PARAMS.circuitBreakerMaxBackoffMs,
+      RUNTIME_PARAMS.circuitBreakerBaseBackoffMs * 2 ** exponent,
     );
     nextEligibleAtMs = nowMs + backoff;
   }
@@ -183,7 +183,7 @@ export function getOpenCircuitCount(nowMs = Date.now(), scopeKey?: string): numb
   const prefix = scopeKey ? `${scopeKey}::` : null;
   for (const [key, st] of peerCircuits.entries()) {
     if (prefix && !key.startsWith(prefix)) continue;
-    if (st.consecutiveFailures >= RUNTIME_LIMITS.circuitBreakerFailureThreshold && nowMs < st.nextEligibleAtMs) {
+    if (st.consecutiveFailures >= RUNTIME_PARAMS.circuitBreakerFailureThreshold && nowMs < st.nextEligibleAtMs) {
       count += 1;
     }
   }
@@ -263,7 +263,7 @@ export function decodeIpnsRecordPayload(rawRecord: Uint8Array | null): Uint8Arra
   return cidBytes.subarray(offset, offset + length);
 }
 
-const HEAD_FRESHNESS_GRACE_MS = 650;
+const HEAD_FRESHNESS_GRACE_MS = RUNTIME_PARAMS.headFreshnessGraceMs;
 function inlineIpfsValue(bytes: Uint8Array): string | null {
   let latin1 = '';
   for (let i = 0; i < bytes.length; i += 8192) {
@@ -450,7 +450,7 @@ export async function fetchIpnsRawRecord(
 
   const encoded = encodeURIComponent(ipnsName);
   const routers = getOrderedRouters();
-  const timeoutMs = RUNTIME_LIMITS.ipnsFetchTimeoutMs;
+  const timeoutMs = RUNTIME_PARAMS.ipnsFetchTimeoutMs;
 
   if (!isHead) {
     const flight = (async () => {
@@ -488,7 +488,7 @@ export async function resolveIpnsParts(
   let cacheHits = 0;
   let cacheMisses = 0;
 
-  const batchSize = RUNTIME_LIMITS.ipnsPartBatchSize;
+  const batchSize = RUNTIME_PARAMS.ipnsPartBatchSize;
   for (let i = 0; i < parts.length; i += batchSize) {
     const slice = parts.slice(i, i + batchSize);
     const resolved = await Promise.all(
@@ -516,7 +516,7 @@ export async function resolveIpnsParts(
  * Direct browser CORS PUT to a write-capable IPNS router for publishing signed IPNS records
  * without any local Kubo daemon or Node proxy.
  */
-const PUT_TIMEOUT_MS = 8_000;
+const PUT_TIMEOUT_MS = RUNTIME_PARAMS.ipnsPutTimeoutMs;
 
 export async function publishIpnsRecordDirect(
   ipnsName: string,
@@ -654,7 +654,7 @@ export async function pollPeerMailboxDirect(
 
     if (!relayPayload && Array.isArray(envelope.payload?.relayPayloadRef?.parts)) {
       const parts = envelope.payload!.relayPayloadRef!.parts!;
-      if (parts.length > 0 && parts.length <= RUNTIME_LIMITS.ipnsMaxPartsPerEnvelope) {
+      if (parts.length > 0 && parts.length <= RUNTIME_PARAMS.ipnsMaxPartsPerEnvelope) {
         const res = await resolveIpnsParts(parts, store);
         cacheHits += res.cacheHits;
         cacheMisses += res.cacheMisses;
@@ -704,7 +704,7 @@ export async function pollPeerMailboxDirect(
  */
 export async function pollPeersWithConcurrency(
   peers: Array<{ prismId: string; label: string; ipnsMailbox: string; pinnedKey?: { x?: string; y?: string } }>,
-  concurrencyLimit: number = RUNTIME_LIMITS.maxConcurrentPeerPolls,
+  concurrencyLimit: number = RUNTIME_PARAMS.maxConcurrentPeerPolls,
   store: VerdantClientStore = verdantStore,
 ): Promise<PeerMailboxPollResult[]> {
   const results = new Array<PeerMailboxPollResult>(peers.length);
@@ -848,7 +848,7 @@ export async function walkPrevChain(
 
       if (!relayPayload && Array.isArray(env.payload?.relayPayloadRef?.parts)) {
         const parts = env.payload.relayPayloadRef.parts;
-        if (parts.length > 0 && parts.length <= RUNTIME_LIMITS.ipnsMaxPartsPerEnvelope) {
+        if (parts.length > 0 && parts.length <= RUNTIME_PARAMS.ipnsMaxPartsPerEnvelope) {
           const payloadRes = await resolveIpnsParts(parts, store);
           cacheHits += payloadRes.cacheHits;
           cacheMisses += payloadRes.cacheMisses;

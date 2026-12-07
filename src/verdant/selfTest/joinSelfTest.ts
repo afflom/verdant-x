@@ -12,6 +12,11 @@ import { setRouterFetchOverride } from '../ipnsTransport';
 import { profileSandboxManager } from '../profileManager';
 import { SandboxedProfileRuntime } from '../profileRuntime';
 import * as O from './verdantui-oracle.mjs';
+import { RUNTIME_PARAMS } from '../runtimeConfig';
+import transportModel from '../../../model/transport-routes.json';
+
+const IPNS_ROUTERS_BASE = transportModel.routes.find((r) => r.kind === 'delegated-routing' && r.operations.includes('ipns:write'))!.url;
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export interface SelfTestCheck {
   readonly name: string;
@@ -40,7 +45,7 @@ const verifySignedEvent = async (ev: any, expectedJwk: { x?: string; y?: string 
   return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sig, te.encode(O.jcs({ ...unsigned, digest })));
 };
 
-const ROUTER_GET = /^https:\/\/delegated-ipfs\.dev\/routing\/v1\/ipns\/([^?]+)(?:\?.*)?$/;
+const ROUTER_GET = new RegExp(`^${escapeRe(IPNS_ROUTERS_BASE)}/routing/v1/ipns/([^?]+)(?:\\?.*)?$`);
 
 export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Promise<SelfTestReport> {
   const checks: SelfTestCheck[] = [];
@@ -135,7 +140,7 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
         ? new Response(rec.slice().buffer, { status: 200, headers: { 'content-type': 'application/vnd.ipfs.ipns-record' } })
         : new Response('not found', { status: 404 });
     }) as typeof fetch;
-    const ownerMailbox = new O.VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev', fetchImpl: loopbackFetch });
+    const ownerMailbox = new O.VerdantIpnsMailboxClient({ routingUrl: IPNS_ROUTERS_BASE, fetchImpl: loopbackFetch });
     const ownerPoll = (name: string) => ownerMailbox.pollPeerMailbox(name, { beforeMarkVerified: async () => {} });
     const dropRead = await ownerPoll(invite.payload.card.joinDropIpnsName);
     const dropReq = dropRead.envelopes[0]?.payload?.relayPayload?.helperJoinRequest;
@@ -161,7 +166,7 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
       return loopbackFetch(input);
     }) as typeof fetch;
     const ownerWriter = new O.VerdantIpnsMailboxClient({
-      routingUrl: 'https://delegated-ipfs.dev',
+      routingUrl: IPNS_ROUTERS_BASE,
       fetchImpl: loopbackRW,
       initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: ownerMbx, sequence: 0 },
     });
@@ -215,7 +220,7 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
       owned.add(mbx.ipnsName);
       const hp = await O.PushEngine.x25519Generate();
       const writer = new O.VerdantIpnsMailboxClient({
-        routingUrl: 'https://delegated-ipfs.dev',
+        routingUrl: IPNS_ROUTERS_BASE,
         fetchImpl: loopbackRW,
         initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: mbx, sequence: 0 },
       });
@@ -312,7 +317,7 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
       const read = await ownerPoll(joinReq.helperIpnsMailbox);
       check(`${label}: VerdantUI's poll loop reads the reply`, read.envelopes.some((x) => x.id === reply.env.id), read.refused.join(' | '));
       if (threadId === GROUP) check(`${label}: every keyed member can read the reply (HB-6)`, reply.guestView?.event?.id === e.id);
-      check(`${label}: answered within the 60 s budget (HB-9)`, r.ms < 60_000, `${Math.round(r.ms)} ms`);
+      check(`${label}: answered within the reply budget (HB-9)`, r.ms < RUNTIME_PARAMS.replyBudgetMs, `${Math.round(r.ms)} ms`);
       return e.body as string;
     };
 

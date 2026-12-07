@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { IPNS_ROUTERS } from '../verdant/runtimeConfig';
 import { getRouterActivity, subscribeRouterActivity } from '../verdant/ipnsTransport';
 import type {
   HelperApprovalStatus,
@@ -17,7 +18,7 @@ function RouterActivity() {
   if (recent.length === 0) return null;
   return (
     <div className="mt-3 rounded-md border border-[#1F2937] bg-[#0B0F17] px-3.5 py-2 font-mono text-[11px] text-[#9CA3AF]">
-      <div className="mb-1 text-[#6B7280]">Router activity (delegated-ipfs.dev)</div>
+      <div className="mb-1 text-[#6B7280]">Router activity ({IPNS_ROUTERS.map((r) => r.label).join(', ')})</div>
       {recent.map((e, i) => (
         <div key={`${e.at}-${i}`} className={e.outcome.startsWith('HTTP 2') ? '' : 'text-[#F59E0B]'}>
           {new Date(e.at).toLocaleTimeString()} {e.method} {e.name}… {e.outcome} · {Math.round(e.ms)} ms
@@ -466,7 +467,7 @@ export function ObservabilityDashboard({
               disabled={submitting}
               autoComplete="off"
               spellCheck={false}
-              placeholder="Paste VerdantUI helper join link (https://afflom.github.io/VerdantUI/#helper-invite=...) or join token"
+              placeholder="Paste the helper join link (…#helper-invite=…) or join token from your VerdantUI"
               className="min-w-0 flex-1 rounded-md border border-[#374151] bg-[#0B0F17] px-3.5 py-2.5 font-mono text-xs text-[#F9FAFB] placeholder-[#6B7280] focus:border-[#10B981] focus:outline-none disabled:opacity-60"
             />
             <button

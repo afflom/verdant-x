@@ -6,6 +6,9 @@
  * alias resolution. Eliminates scattered hardcoded constants across modules.
  */
 
+import parameterModel from '../../model/runtime-parameters.json';
+import transportModel from '../../model/transport-routes.json';
+
 export const RUNTIME_META = {
   appName: 'verdant-x',
   containerVersion: '0.4.0',
@@ -15,49 +18,63 @@ export const RUNTIME_META = {
   weightsManifestVersion: '3.1.0',
 } as const;
 
-export const RUNTIME_LIMITS = {
-  // Memory & cache bounds
-  maxMemEvents: 500,
-  maxMemPeers: 128,
-  maxMemParts: 256,
-  maxMemPartBytes: 8 * 1024 * 1024, // 8 MiB in-RAM part cache ceiling
-  maxCachedWitnesses: 64,
-  maxDecompressedArtifactBytes: 2 * 1024 * 1024, // 2 MiB gzip-bomb guard
-  maxHandledEventIds: 800,
-  maxSeenEnvelopeIds: 600,
-  maxTrackedWorkItems: 48,
-  maxLogs: 120,
-  maxWakes: 36,
-  maxSpans: 80,
+interface ParameterSpec {
+  kind: 'requirement' | 'derived' | 'protocol' | 'bound';
+  value?: number;
+  of?: string;
+  ratio?: [number, number];
+  basis: string;
+}
 
-  // Network & polling scaling bounds
-  ipnsFetchTimeoutMs: 4_500,
-  ipnsPartBatchSize: 6,
-  ipnsMaxPartsPerEnvelope: 24,
-  maxConcurrentPeerPolls: 6,
-  maxPollPeersPerCycle: 16,
-  prevWalkMaxDepth: 256,
-  prevWalkRetries: 3,
-  circuitBreakerFailureThreshold: 3,
-  circuitBreakerBaseBackoffMs: 30_000,
-  circuitBreakerMaxBackoffMs: 300_000,
+/** Resolves every parameter of model/runtime-parameters.json; a derived one is computed from its root. */
+function resolveParameters(specs: Record<string, ParameterSpec>): Record<string, number> {
+  const out: Record<string, number> = {};
+  const resolve = (id: string, trail: string[]): number => {
+    if (id in out) return out[id];
+    const spec = specs[id];
+    if (!spec) throw new Error(`runtime parameter ${id} is not in the model`);
+    if (trail.includes(id)) throw new Error(`runtime parameter cycle: ${[...trail, id].join(' -> ')}`);
+    let v: number;
+    if (spec.kind === 'derived') {
+      if (!spec.of || !spec.ratio) throw new Error(`derived parameter ${id} needs "of" and "ratio"`);
+      v = Math.round((resolve(spec.of, [...trail, id]) * spec.ratio[0]) / spec.ratio[1]);
+    } else {
+      if (typeof spec.value !== 'number') throw new Error(`parameter ${id} needs a value`);
+      v = spec.value;
+    }
+    out[id] = v;
+    return v;
+  };
+  for (const id of Object.keys(specs)) resolve(id, []);
+  return out;
+}
 
-  // Adaptive polling & UI scheduling
-  pollActiveMs: 15_000,
-  pollQuietMs: 30_000,
-  pollIdleMs: 45_000,
-  replyCooldownMs: 45_000,
-  watchdogIntervalMs: 15_000,
-  uiIdleTickMs: 2_000,
-  maxLiveEventAgeMs: 20 * 60 * 1_000,
+/** Checks the model's invariants (e.g. RP-1: polling leaves half the reply budget for router lag). */
+function checkInvariants(values: Record<string, number>, invariants: ReadonlyArray<{ id: string; rule: string }>): void {
+  for (const inv of invariants) {
+    const parts = inv.rule.split('<=').map((side) =>
+      side.replace(/[A-Za-z][A-Za-z0-9]*/g, (name) => {
+        if (!(name in values)) throw new Error(`invariant ${inv.id} names unknown parameter ${name}`);
+        return String(values[name]);
+      }),
+    );
+    for (const side of parts) {
+      if (!/^[\d\s+*/.()-]+$/.test(side)) throw new Error(`invariant ${inv.id} is not arithmetic`);
+    }
+    const nums = parts.map((side) => Function(`"use strict"; return (${side});`)() as number);
+    for (let i = 1; i < nums.length; i += 1) {
+      if (!(nums[i - 1] <= nums[i])) throw new Error(`runtime parameter invariant ${inv.id} fails: ${inv.rule}`);
+    }
+  }
+}
 
-  // Self-refinement bounds
-  maxRefinementRecords: 24,
-  maxPromotedMutations: 12,
-  defaultCoalesceMs: 3_500,
-  minCoalesceMs: 2_000,
-  maxCoalesceMs: 6_000,
-} as const;
+export type RuntimeParamId = keyof typeof parameterModel.parameters;
+
+export const RUNTIME_PARAMS: Readonly<Record<RuntimeParamId, number>> = (() => {
+  const values = resolveParameters(parameterModel.parameters as unknown as Record<string, ParameterSpec>);
+  checkInvariants(values, parameterModel.invariants);
+  return Object.freeze(values) as Record<RuntimeParamId, number>;
+})();
 
 export interface IpnsRouterConfig {
   id: string;
@@ -66,14 +83,30 @@ export interface IpnsRouterConfig {
   buildPutUrl?: (encodedName: string) => string;
 }
 
-export const IPNS_ROUTERS: readonly IpnsRouterConfig[] = [
-  {
-    id: 'delegated-ipfs',
-    label: 'delegated-ipfs.dev',
-    buildGetUrl: (encodedName) => `https://delegated-ipfs.dev/routing/v1/ipns/${encodedName}`,
-    buildPutUrl: (encodedName) => `https://delegated-ipfs.dev/routing/v1/ipns/${encodedName}`,
-  },
-];
+interface TransportRoute {
+  id: string;
+  label?: string;
+  url: string;
+  kind: string;
+  operations: readonly string[];
+}
+
+/**
+ * IPNS routers are the delegated-routing routes VerdantUI's own bootstrap model declares
+ * (model/transport-routes.json, generated with the oracle). No router address lives in code.
+ */
+export const IPNS_ROUTERS: readonly IpnsRouterConfig[] = (transportModel.routes as TransportRoute[])
+  .filter((r) => r.kind === 'delegated-routing' && r.operations.includes('ipns:read'))
+  .map((r) => {
+    const base = r.url.replace(/\/+$/, '');
+    const url = (encodedName: string) => `${base}/routing/v1/ipns/${encodedName}`;
+    return {
+      id: r.id,
+      label: r.label ?? r.id,
+      buildGetUrl: url,
+      ...(r.operations.includes('ipns:write') ? { buildPutUrl: url } : {}),
+    };
+  });
 
 /**
  * Dynamic baseline/identity noise hash set populated at runtime from observed peer

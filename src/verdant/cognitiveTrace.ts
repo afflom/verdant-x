@@ -14,7 +14,8 @@ import type {
 } from '../types/container';
 import { validateCognitiveTraceSchema } from './authoritativeValidators';
 
-const MAX_TRACE_BUFFER = 30;
+import { RUNTIME_PARAMS } from './runtimeConfig';
+const MAX_TRACE_BUFFER = RUNTIME_PARAMS.maxTraceBuffer;
 
 export interface BuildCognitiveTraceInput {
   primaryEventId: string;

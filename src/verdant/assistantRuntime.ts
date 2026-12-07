@@ -12,6 +12,7 @@ import type {
 } from '../types/container';
 import { runVerdantAssistant, type AssistantSandboxContext } from './verdantAssistant';
 
+import { RUNTIME_PARAMS } from './runtimeConfig';
 export interface WakeExecutionInput {
   triggerKind: 'boot-self-check' | 'verdant-notification' | 'push-inbox';
   routingTier: RoutingTier;
@@ -45,7 +46,7 @@ export interface WakeExecutionResult {
   cognitiveTrace: CognitiveTraceRecord;
 }
 
-const MAX_LATENCY_SAMPLES = 100;
+const MAX_LATENCY_SAMPLES = RUNTIME_PARAMS.maxLatencySamples;
 
 /**
  * Pure Client-Side Verdant Assistant Runtime Engine.

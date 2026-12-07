@@ -58,7 +58,7 @@ import { ProjectStudioContextPool } from './projectStudioContexts';
 import { evaluateEventBatch } from './relevanceGate';
 import { wholeSpaceRewriter } from './wholeSpaceRewriter';
 import { classifyHelperMessage, composeHelperReply, composeTaskReply, type HelperSelfState } from './helperReplies';
-import { RUNTIME_LIMITS, RUNTIME_META } from './runtimeConfig';
+import { RUNTIME_PARAMS, RUNTIME_META } from './runtimeConfig';
 import { securityShield } from './securityShield';
 import { TelemetrySelfRefiner } from './selfRefiner';
 import { VerdantClientStore } from './verdantStore';
@@ -80,19 +80,19 @@ import { AutonomousWorkTracker } from './workTracker';
 
 const textEncoder = new TextEncoder();
 const PROFILE_BUNDLE_KV_KEY = 'sandbox_profile_bundle_v1';
-const PENDING_POLL_MS = 10_000;
-const LINKED_POLL_MS = 15_000;
-const MAX_LOGS = 60;
-const MAX_WAKES = 40;
-const SEEN_WALK_VERSION = 2;
-const MAX_PENDING_REDELIVERIES = 40;
+const PENDING_POLL_MS = RUNTIME_PARAMS.pollPendingMs;
+const LINKED_POLL_MS = RUNTIME_PARAMS.pollLinkedMs;
+const MAX_LOGS = RUNTIME_PARAMS.maxLogs;
+const MAX_WAKES = RUNTIME_PARAMS.maxWakes;
+const SEEN_WALK_VERSION = RUNTIME_PARAMS.seenWalkVersion;
+const MAX_PENDING_REDELIVERIES = RUNTIME_PARAMS.maxPendingRedeliveries;
 /** How long a reply keeps waiting for missing members' keys. */
-const REDELIVERY_WINDOW_MS = 24 * 60 * 60_000;
-const PROFILE_LOOKUP_COOLDOWN_MS = 5 * 60_000;
+const REDELIVERY_WINDOW_MS = RUNTIME_PARAMS.redeliveryWindowMs;
+const PROFILE_LOOKUP_COOLDOWN_MS = RUNTIME_PARAMS.profileLookupCooldownMs;
 /** Longest a poll cycle may run before the next one starts regardless. */
-const POLL_CYCLE_BUDGET_MS = 45_000;
+const POLL_CYCLE_BUDGET_MS = RUNTIME_PARAMS.pollCycleBudgetMs;
 /** Envelopes issued this long before the invite are outside a helper's history (clock skew allowance). */
-const HISTORY_SKEW_MS = 10 * 60_000;
+const HISTORY_SKEW_MS = RUNTIME_PARAMS.historySkewMs;
 
 type PutIpnsRecordFn = (
   ipnsName: string,
@@ -450,7 +450,7 @@ export class SandboxedProfileRuntime {
     // Saving is best effort: a browser that stalls or refuses storage must not hold the join.
     await Promise.race([
       runtime.persistState().catch(() => undefined),
-      new Promise<void>((resolve) => setTimeout(resolve, 4_000)),
+      new Promise<void>((resolve) => setTimeout(resolve, RUNTIME_PARAMS.persistTimeoutMs)),
     ]);
 
     if (options.autoStartPolling !== false) {
@@ -668,7 +668,7 @@ export class SandboxedProfileRuntime {
       ),
       peers: [...this.peersById.values()],
       revokedPrismIds: [...this.revokedPrismIds],
-      seenEnvelopeIds: [...this.seenEnvelopeIds].slice(-RUNTIME_LIMITS.maxSeenEnvelopeIds),
+      seenEnvelopeIds: [...this.seenEnvelopeIds].slice(-RUNTIME_PARAMS.maxSeenEnvelopeIds),
       seenWalkVersion: SEEN_WALK_VERSION,
       pendingRedeliveries: this.pendingRedeliveries,
       pendingJoinDropRecordB64: this.pendingJoinDropRecordB64,
@@ -884,7 +884,7 @@ export class SandboxedProfileRuntime {
         // reaches that point.
         this.pollStage = `reading ${headRes.peerLabel}'s history`;
         const walk: { chain: PeerMailboxPollResult[]; end: string } = await walkPrevChain(headRes, this.seenEnvelopeIds, {
-          maxDepth: RUNTIME_LIMITS.prevWalkMaxDepth,
+          maxDepth: RUNTIME_PARAMS.prevWalkMaxDepth,
           notBeforeMs: this.historyWindowStartMs(headRes.peerPrismId),
           store: this.store,
         });
@@ -892,7 +892,7 @@ export class SandboxedProfileRuntime {
         if (walk.end === 'unreadable') {
           const attempts = (this.unreadableWalks.get(walkKey) ?? 0) + 1;
           this.unreadableWalks.set(walkKey, attempts);
-          if (attempts < RUNTIME_LIMITS.prevWalkRetries) {
+          if (attempts < RUNTIME_PARAMS.prevWalkRetries) {
             // The head is applied now (a revocation is never delayed); the older history is read
             // again next cycle, before anything older than the head counts as processed.
             this.addLog('warn', 'ipns', `History of ${headRes.peerLabel} not fully read; retrying`, `attempt ${attempts}`);
@@ -1484,7 +1484,7 @@ export class SandboxedProfileRuntime {
       verdantProtocolVersion: RUNTIME_META.verdantProtocolVersion,
       runtimeEngine: 'Sandboxed Verdant Studio Helper',
       storageBackend: this.store.getStorageBackendLabel(),
-      originUrl: typeof window !== 'undefined' ? window.location.origin : 'https://localhost:3000',
+      originUrl: typeof window !== 'undefined' ? window.location.origin : '',
       startedAt: this.createdAt,
       uptimeSec: Math.max(0, Math.floor((Date.now() - Date.parse(this.createdAt)) / 1000)),
       identityPrismId: this.keys.prismId,
@@ -1519,14 +1519,24 @@ export class SandboxedProfileRuntime {
       compose: (result) =>
         kind === 'task' && workItem
           ? composeTaskReply({
-              senderLabel: ev.senderLabel,
+              senderLabel: this.addresseeOf(ev),
               eventId: ev.id,
               workId: workItem.id,
               workTitle: workItem.title,
               awaitingRefs: result.awaitingWitness ? result.missingSubjectRefs : [],
             })
-          : composeHelperReply({ kind, senderLabel: ev.senderLabel, eventId: ev.id, body: ev.body, state: this.selfState() }),
+          : composeHelperReply({ kind, senderLabel: this.addresseeOf(ev), eventId: ev.id, body: ev.body, state: this.selfState() }),
     });
+  }
+
+  /**
+   * HB-2: who a reply is addressed to. The owner's roster names its members; a name a member
+   * announced for itself is not a roster name, so a member the roster has not named is addressed by
+   * its Prism ID, which is unambiguous.
+   */
+  private addresseeOf(ev: { senderPrismId: string; senderLabel: string }): string {
+    const peer = this.peersById.get(ev.senderPrismId);
+    return peer?.labelFromRoster ? peer.label : ev.senderPrismId;
   }
 
   /** What the helper knows about itself, for the replies it composes (HB-3, HB-4). */
@@ -1616,7 +1626,7 @@ export class SandboxedProfileRuntime {
     const assistantDelivered = result.shouldReply;
     const refused = result.admissionReceipt.verdict === 'refused';
     const composed = refused
-      ? `@${ev.senderLabel} Re ${ev.id}: I can't act on this: ${result.decisionSummary}`
+      ? `@${this.addresseeOf(ev)} Re ${ev.id}: I can't act on this: ${result.decisionSummary}`
       : params.compose(result);
     result.outputText = composed;
     result.shouldReply = composed.trim().length > 0;
@@ -1829,7 +1839,7 @@ export class SandboxedProfileRuntime {
       let hit: PeerMailboxPollResult | undefined = isProfile(head) ? head : undefined;
       if (!hit) {
         const walk = await walkPrevChain(head, new Set(), {
-          maxDepth: RUNTIME_LIMITS.prevWalkMaxDepth,
+          maxDepth: RUNTIME_PARAMS.prevWalkMaxDepth,
           store: this.store,
           until: isProfile,
         });

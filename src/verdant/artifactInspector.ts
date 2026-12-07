@@ -19,7 +19,7 @@ import { sha256Hex } from './crypto';
 import {
   extractReleaseTags,
   registerSubjectAliases,
-  RUNTIME_LIMITS,
+  RUNTIME_PARAMS,
 } from './runtimeConfig';
 
 const sharedTextEncoder = new TextEncoder();
@@ -178,9 +178,9 @@ export async function gunzipBytesBrowser(compressed: Uint8Array): Promise<Uint8A
     if (done) break;
     if (value && value.byteLength > 0) {
       total += value.byteLength;
-      if (total > RUNTIME_LIMITS.maxDecompressedArtifactBytes) {
+      if (total > RUNTIME_PARAMS.maxDecompressedArtifactBytes) {
         await reader.cancel();
-        throw new Error(`Artifact exceeds max decompressed size (${RUNTIME_LIMITS.maxDecompressedArtifactBytes}B)`);
+        throw new Error(`Artifact exceeds max decompressed size (${RUNTIME_PARAMS.maxDecompressedArtifactBytes}B)`);
       }
       chunks.push(value);
     }
@@ -791,7 +791,7 @@ export class ClientArtifactInspector {
       }
     }
 
-    while (this.witnessesByKey.size > RUNTIME_LIMITS.maxCachedWitnesses) {
+    while (this.witnessesByKey.size > RUNTIME_PARAMS.maxCachedWitnesses) {
       const oldestKey = this.witnessesByKey.keys().next().value as string | undefined;
       if (!oldestKey) break;
       this.witnessesByKey.delete(oldestKey);
@@ -807,13 +807,13 @@ export class ClientArtifactInspector {
    * and browser reloads retain verified artifacts and dynamic aliases instantaneously.
    */
   serialize(): InspectedWitness[] {
-    return this.getAllWitnesses().slice(-RUNTIME_LIMITS.maxCachedWitnesses);
+    return this.getAllWitnesses().slice(-RUNTIME_PARAMS.maxCachedWitnesses);
   }
 
   hydrate(saved?: InspectedWitness[] | null): number {
     if (!Array.isArray(saved) || saved.length === 0) return 0;
     let added = 0;
-    for (const w of saved.slice(-RUNTIME_LIMITS.maxCachedWitnesses)) {
+    for (const w of saved.slice(-RUNTIME_PARAMS.maxCachedWitnesses)) {
       if (!w || typeof w.witnessId !== 'string' || typeof w.computedSha256 !== 'string') continue;
       const isNew = !this.witnessesByKey.has(w.witnessId);
       this.storeWitnessWithLru(w.witnessId, w);
@@ -857,7 +857,7 @@ export class ClientArtifactInspector {
       // O(1) memoization: never re-scan already-processed events
       if (this.processedEventIds.has(ev.id)) continue;
       this.processedEventIds.add(ev.id);
-      if (this.processedEventIds.size > RUNTIME_LIMITS.maxMemEvents * 3) {
+      if (this.processedEventIds.size > RUNTIME_PARAMS.maxMemEvents * 3) {
         // Bound memoization set size cleanly
         const oldest = this.processedEventIds.values().next().value as string | undefined;
         if (oldest) this.processedEventIds.delete(oldest);
@@ -877,7 +877,7 @@ export class ClientArtifactInspector {
         if (!partMap) {
           partMap = new Map<number, ThreadEventSummary>();
           this.pendingChunksByKey.set(key, partMap);
-          if (this.pendingChunksByKey.size > RUNTIME_LIMITS.maxCachedWitnesses) {
+          if (this.pendingChunksByKey.size > RUNTIME_PARAMS.maxCachedWitnesses) {
             const oldestPending = this.pendingChunksByKey.keys().next().value as string | undefined;
             if (oldestPending) this.pendingChunksByKey.delete(oldestPending);
           }
@@ -1021,7 +1021,7 @@ export class ClientArtifactInspector {
     for (const item of inlinePayloads) {
       const key = `inline:${item.ev.id}`;
       if (this.witnessesByKey.has(key)) continue;
-      if (item.rawBytes.byteLength > RUNTIME_LIMITS.maxDecompressedArtifactBytes) continue;
+      if (item.rawBytes.byteLength > RUNTIME_PARAMS.maxDecompressedArtifactBytes) continue;
       try {
         const witness = evaluateWitnessPacket({
           witnessId: key,
