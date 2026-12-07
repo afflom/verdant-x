@@ -63,7 +63,7 @@
     "maxPendingRedeliveries": { "kind": "bound", "value": 40, "basis": "replies waiting for missing keys" },
     "maxTraceBuffer": { "kind": "bound", "value": 30, "basis": "cognitive trace buffer" },
     "maxLatencySamples": { "kind": "bound", "value": 100, "basis": "latency statistics window" },
-    "seenWalkVersion": { "kind": "protocol", "value": 3, "basis": "persisted-state schema version; 3 (2026-12-07): a helper that saved peers before roster names were kept re-reads the owner history so rosters name its members again" },
+    "seenWalkVersion": { "kind": "protocol", "value": 2, "basis": "persisted-state schema version" },
     "maxCompactReplyChars": { "kind": "bound", "value": 780, "basis": "reply length, compact" },
     "maxAnalyticalReplyChars": { "kind": "bound", "value": 1520, "basis": "reply length, analytical" }
   },

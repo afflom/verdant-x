@@ -782,6 +782,8 @@ export async function walkPrevChain(
     maxDepth: number;
     notBeforeMs?: number;
     store?: VerdantClientStore;
+    /** Called after each envelope read, so a caller can tell a slow walk from a stalled one. */
+    onProgress?: () => void;
     /** Stop once an envelope satisfying this is reached (it is included). */
     until?: (item: PeerMailboxPollResult) => boolean;
   },
@@ -876,6 +878,7 @@ export async function walkPrevChain(
         cacheMisses,
       });
 
+      opts.onProgress?.();
       cursor = env;
       if (opts.until?.(chain[chain.length - 1])) {
         end = 'found';

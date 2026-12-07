@@ -177,6 +177,56 @@ try {
   }
   check('a helper on a busy owner mailbox links although its part cache never answers', await until(async () => (await b4()).includes(authz.grantId), 120000));
 }
+
+// A long owner history on a slow router: reading it takes several poll-cycle budgets. The walk keeps
+// advancing, so the next cycle must not abandon and restart it (no storm of repeated reads), and the
+// approval, 100+ messages back, must still link the helper.
+{
+  const records = new Map();
+  const R = ROUTER + '/routing/v1/ipns/';
+  const ctx5 = await browser.newContext();
+  let gets = 0;
+  await ctx5.route('**/*', async (route) => {
+    const req = route.request(); const u = req.url();
+    if (u.startsWith('http://localhost:')) return route.continue();
+    if (!u.startsWith(R)) return route.abort();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    const name = decodeURIComponent(u.slice(R.length).split('?')[0]);
+    if (req.method() === 'PUT') { records.set(name, req.postDataBuffer()); return route.fulfill({ status: 200, headers: cors }); }
+    gets += 1;
+    await new Promise((r) => setTimeout(r, 120));
+    const rec = records.get(name);
+    return rec ? route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/vnd.ipfs.ipns-record' }, body: rec }) : route.fulfill({ status: 404, headers: cors, body: 'x' });
+  });
+  const fetchImpl = async (input, init) => {
+    const name = decodeURIComponent(String(input).slice(R.length).split('?')[0]);
+    if (init?.method === 'PUT') { records.set(name, Buffer.from(init.body)); return new Response(null, { status: 200 }); }
+    const rec = records.get(name);
+    return rec ? new Response(rec, { status: 200 }) : new Response('x', { status: 404 });
+  };
+  const mbx5 = await O.createEd25519IpnsKeypair();
+  const hp5 = await O.PushEngine.x25519Generate();
+  const ownerHpke5 = O.PushEngine.b64u(hp5.pk);
+  const inv5 = await O.createHelperInviteLink({ ownerIdentity: ownerId, ownerIpnsMailbox: mbx5.ipnsName, ownerHpkePublicKey: ownerHpke5, label: 'slow-check', scopes: ['chat'], releaseSourceUrl: 'https://example.invalid/mcp', baseUrl: 'https://afflom.github.io/VerdantUI/' });
+  const writer = new O.VerdantIpnsMailboxClient({ routingUrl: ROUTER, fetchImpl, initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: mbx5, sequence: 0 } });
+  const publish = (relayPayload, payloadKind, destinationKeyId) => writer.publishEnvelope(ownerId, { destinationKeyId, payloadKind, payload: { relayPayload } });
+  const p5 = await ctx5.newPage();
+  const b5 = async () => (await p5.innerText('body')).replace(/\s+/g, ' ');
+  await p5.goto(url);
+  await p5.fill('#verdant-helper-join-token', inv5.url);
+  await p5.click('button[type=submit]');
+  await until(() => records.has(inv5.payload.card.joinDropIpnsName), 30000);
+  const drop = await O.verifyAndDecodeIpnsV2Record(inv5.payload.card.joinDropIpnsName, new Uint8Array(records.get(inv5.payload.card.joinDropIpnsName)));
+  const jr = JSON.parse(new TextDecoder().decode(drop.embeddedBytes)).payload.relayPayload.helperJoinRequest;
+  const authz = await O.createSignedHelperAuthorization({ ownerIdentity: ownerId, joinRequest: jr, revokedPrismIds: new Set() });
+  await publish({ type: O.HELPER_AUTHORIZATION_SCHEMA, helperAuthorization: authz }, 'catalog-pin', jr.helperPrismId);
+  for (let i = 0; i < 110; i += 1) {
+    const chat = await O.sealChatPayload({ threadId: 'thr-slow0001', senderPrismId: ownerId.prismId, innerPayload: { type: 'verdant/thread-event/1', note: 'x'.repeat(5000) }, recipientHpkeKeys: { [ownerId.prismId]: ownerHpke5 } });
+    await publish({ type: 'verdant/encrypted-chat/1', sealedChat: chat }, 'mls-ciphertext', 'thr-slow0001');
+  }
+  check('a helper links through a 110-envelope owner history on a slow router', await until(async () => (await b5()).includes(authz.grantId), 400000));
+  check(`the walk is not restarted by later cycles (${gets} router reads)`, gets < 110 * 8);
+}
 await browser.close(); server.close();
 if (failures.length) { console.error(failures.join('; ')); process.exit(1); }
 console.log('All stuck-join checks passed.');

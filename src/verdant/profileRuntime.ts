@@ -276,7 +276,16 @@ export class SandboxedProfileRuntime {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private pollInFlight = false;
   /** What the current poll cycle is doing, so a stall can say where it is. */
-  private pollStage = 'idle';
+  private lastProgressAt = Date.now();
+  private pollStageValue = 'idle';
+  /** Setting the stage is progress: a cycle is stalled only when nothing has advanced for a cycle budget. */
+  private get pollStage(): string {
+    return this.pollStageValue;
+  }
+  private set pollStage(stage: string) {
+    this.pollStageValue = stage;
+    this.lastProgressAt = Date.now();
+  }
   private disposed = false;
 
   private constructor(params: {
@@ -753,10 +762,18 @@ export class SandboxedProfileRuntime {
     try {
       // A cycle may never hold polling hostage: a storage call or fetch that never settles in a
       // busy browser is reported with the step it stalled in, and the next cycle runs anyway.
+      // A cycle that is still advancing (a long history walk reading one envelope after another)
+      // is not stalled, so a slow walk is never abandoned and restarted by the next cycle.
+      this.lastProgressAt = Date.now();
       const outcome = await Promise.race([
         this.pollCycleBody().then(() => 'done' as const),
         new Promise<'stalled'>((resolve) => {
-          timer = setTimeout(() => resolve('stalled'), POLL_CYCLE_BUDGET_MS);
+          const check = () => {
+            const idleMs = Date.now() - this.lastProgressAt;
+            if (idleMs >= POLL_CYCLE_BUDGET_MS) resolve('stalled');
+            else timer = setTimeout(check, POLL_CYCLE_BUDGET_MS - idleMs);
+          };
+          timer = setTimeout(check, POLL_CYCLE_BUDGET_MS);
         }),
       ]);
       if (outcome === 'stalled') {
@@ -887,6 +904,9 @@ export class SandboxedProfileRuntime {
           maxDepth: RUNTIME_PARAMS.prevWalkMaxDepth,
           notBeforeMs: this.historyWindowStartMs(headRes.peerPrismId),
           store: this.store,
+          onProgress: () => {
+            this.lastProgressAt = Date.now();
+          },
         });
         const walkKey = `${headRes.peerPrismId}:${headRes.envelope.envelopeId}`;
         if (walk.end === 'unreadable') {
