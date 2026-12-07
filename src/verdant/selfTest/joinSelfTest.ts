@@ -150,18 +150,38 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
     check('shows pending approval', /pending/.test(snap().approvalStatus), snap().approvalStatus);
 
     // 2. the owner approves
+    // The owner publishes exactly as VerdantUI does: its own mailbox client (prev links as parts,
+    // oversized payloads as parts, envelope/2 without a payload seq), writing through the router.
+    const loopbackRW = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const m = ROUTER_GET.exec(String(input));
+      if (m && init?.method === 'PUT') {
+        const res = await putRecord(decodeURIComponent(m[1]), new Uint8Array(init.body as ArrayBuffer));
+        return new Response(null, { status: res.status });
+      }
+      return loopbackFetch(input);
+    }) as typeof fetch;
+    const ownerWriter = new O.VerdantIpnsMailboxClient({
+      routingUrl: 'https://delegated-ipfs.dev',
+      fetchImpl: loopbackRW,
+      initialState: { schema: 'verdant/ipns-mailbox-state/1', keypair: ownerMbx, sequence: 0 },
+    });
     let ownerSeq = 0;
-    const ownerPublish = async (relayPayload: unknown, payloadKind = 'catalog-pin') => {
-      ownerSeq += 1;
-      const env = await O.createSignedEnvelopeV2(ownerId, {
-        deliveryClass: 'persistent', payloadKind, destinationKeyId: joinReq.helperPrismId,
-        payload: { seq: ownerSeq, relayPayload },
-      });
-      const bytes = te.encode(JSON.stringify(env));
-      store.set(ownerMbx.ipnsName, await O.createSignedIpnsV2Record({
-        privateKeyJwk: ownerMbx.privateKeyJwk, value: `/ipfs/${O.encodeIdentityCidV1(bytes)}`, sequence: ownerSeq, v2Only: true,
-      }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ownerPublish = async (relayPayload: any, payloadKind = 'catalog-pin') => {
+      const destinationKeyId = payloadKind === 'catalog-pin'
+        ? (relayPayload.helperAuthorization?.helperPrismId ?? relayPayload.helperRevocation?.targetPrismId)
+        : relayPayload.sealedChat?.threadId;
+      const res = await ownerWriter.publishEnvelope(ownerId, { destinationKeyId, payloadKind, payload: { relayPayload } });
+      ownerSeq = res.seq;
     };
+    // A busy owner: its mailbox already carries a large sealed message for a room the helper is not in,
+    // so the approval that follows has a long prev locator, as on a real VerdantUI mailbox.
+    {
+      const others: Record<string, string> = { [ownerId.prismId]: ownerHpkeB64 };
+      for (let i = 0; i < 10; i += 1) others[`prism:member${i}-0000000${i}`] = O.PushEngine.b64u((await O.PushEngine.x25519Generate()).pk);
+      const busy = await O.sealChatPayload({ threadId: 'thr-elsewhere01', senderPrismId: ownerId.prismId, innerPayload: { type: 'verdant/thread-event/1', note: 'x'.repeat(6000) }, recipientHpkeKeys: others });
+      await ownerPublish({ type: 'verdant/encrypted-chat/1', sealedChat: busy }, 'mls-ciphertext');
+    }
     const authz = await O.createSignedHelperAuthorization({ ownerIdentity: ownerId, joinRequest: joinReq, revokedPrismIds: new Set() });
     await ownerPublish({ type: O.HELPER_AUTHORIZATION_SCHEMA, helperAuthorization: authz });
     await runtime.runPollCycle();
@@ -262,9 +282,9 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
     check('refuses an unsigned event claiming to be the owner', helperPuts().length === base);
 
     const ev2 = await signEvent('test');
-    const env2 = await O.createSignedEnvelopeV2(ownerId, { deliveryClass: 'persistent', payloadKind: 'mls-ciphertext', destinationKeyId: joinReq.helperPrismId, payload: { seq: 99, relayPayload: await sealTo({ type: 'verdant/thread-event/1', event: ev2 }) } });
+    const env2 = await O.createSignedEnvelopeV2(ownerId, { deliveryClass: 'persistent', payloadKind: 'mls-ciphertext', destinationKeyId: joinReq.helperPrismId, payload: { relayPayload: await sealTo({ type: 'verdant/thread-event/1', event: ev2 }) } });
     const attacker = await O.createEd25519IpnsKeypair();
-    store.set(ownerMbx.ipnsName, await O.createSignedIpnsV2Record({ privateKeyJwk: attacker.privateKeyJwk, value: `/ipfs/${O.encodeIdentityCidV1(te.encode(JSON.stringify(env2)))}`, sequence: 99, v2Only: true }));
+    store.set(ownerMbx.ipnsName, await O.createSignedIpnsV2Record({ privateKeyJwk: attacker.privateKeyJwk, value: `/ipfs/${O.encodeIdentityCidV1(te.encode(JSON.stringify(env2)))}`, sequence: ownerSeq + 1, v2Only: true }));
     await settle();
     check('refuses an IPNS record not signed by the mailbox key', helperPuts().length === base);
 
@@ -272,14 +292,13 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
     const other = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
     const otherPriv = await crypto.subtle.exportKey('jwk', other.privateKey);
     const otherPub = await crypto.subtle.exportKey('jwk', other.publicKey);
-    const env3 = await O.createSignedEnvelopeV2({ prismId: ownerId.prismId, privateKeyJwk: otherPriv, publicKeyJwk: { kty: 'EC', crv: 'P-256', x: otherPub.x, y: otherPub.y } }, { deliveryClass: 'persistent', payloadKind: 'mls-ciphertext', destinationKeyId: joinReq.helperPrismId, payload: { seq: 100, relayPayload: await sealTo({ type: 'verdant/thread-event/1', event: ev3 }) } });
-    store.set(ownerMbx.ipnsName, await O.createSignedIpnsV2Record({ privateKeyJwk: ownerMbx.privateKeyJwk, value: `/ipfs/${O.encodeIdentityCidV1(te.encode(JSON.stringify(env3)))}`, sequence: 100, v2Only: true }));
+    const env3 = await O.createSignedEnvelopeV2({ prismId: ownerId.prismId, privateKeyJwk: otherPriv, publicKeyJwk: { kty: 'EC', crv: 'P-256', x: otherPub.x, y: otherPub.y } }, { deliveryClass: 'persistent', payloadKind: 'mls-ciphertext', destinationKeyId: joinReq.helperPrismId, payload: { relayPayload: await sealTo({ type: 'verdant/thread-event/1', event: ev3 }) } });
+    store.set(ownerMbx.ipnsName, await O.createSignedIpnsV2Record({ privateKeyJwk: ownerMbx.privateKeyJwk, value: `/ipfs/${O.encodeIdentityCidV1(te.encode(JSON.stringify(env3)))}`, sequence: ownerSeq + 2, v2Only: true }));
     await settle();
     check('refuses an owner envelope signed by a key other than the pinned one', helperPuts().length === base);
 
     // Revocation dominates: after the owner's signed revocation the helper stops answering.
     const revocation = await O.createSignedHelperRevocation({ ownerIdentity: ownerId, targetPrismId: joinReq.helperPrismId, targetIpnsMailbox: joinReq.helperIpnsMailbox, reason: 'self-test' });
-    ownerSeq = Math.max(ownerSeq, 100);
     await ownerPublish({ type: 'verdant/helper-revocation/1', helperRevocation: revocation });
     await runtime.runPollCycle();
     check('owner revocation is applied', snap().approvalStatus === 'revoked', snap().approvalStatus);

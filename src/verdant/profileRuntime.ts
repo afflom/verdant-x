@@ -233,6 +233,7 @@ export class SandboxedProfileRuntime {
   private decryptedCount = 0;
   private pollCycleCount = 0;
   private lastPollAt: string | null = null;
+  private lastOwnerReadNote = '';
   private nextPollAt: string | null = null;
   private prevEnvelopeRaw: {
     seq: number;
@@ -777,6 +778,16 @@ export class SandboxedProfileRuntime {
 
       for (const headRes of results) {
         const peerState = this.peersById.get(headRes.peerPrismId);
+        if (headRes.peerPrismId === this.invite.ownerPrismId) {
+          // Say what reading the owner's mailbox gave, once per change, so a stalled approval is explained.
+          const note = headRes.ok && headRes.envelope
+            ? `Owner mailbox read: head seq ${headRes.envelope.sequence}`
+            : `Owner mailbox not read: ${headRes.error ?? 'no record'}`;
+          if (note !== this.lastOwnerReadNote) {
+            this.lastOwnerReadNote = note;
+            this.addLog(headRes.ok ? 'info' : 'warn', 'ipns', note, this.invite.ownerIpnsMailbox);
+          }
+        }
         if (!headRes.ok || !headRes.envelope) continue;
 
         if (peerState) {

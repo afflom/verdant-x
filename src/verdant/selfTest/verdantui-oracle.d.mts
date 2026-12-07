@@ -19,6 +19,7 @@ export function verifyEnvelopeV2(env: any): Promise<{ ok: boolean; reason?: stri
 export function verifyHelperJoinRequest(args: any): Promise<{ ok: boolean; reason?: string }>;
 export class VerdantIpnsMailboxClient {
   constructor(opts?: { routingUrl?: string; fetchImpl?: typeof fetch; [k: string]: any });
+  publishEnvelope(identity: any, params: any): Promise<{ seq: number; envelope: any }>;
   resolveRelayPayloadOrKeep(env: any): Promise<any>;
   pollPeerMailbox(name: string, opts?: { headOnly?: boolean; beforeMarkVerified?: (env: any) => Promise<void>; [k: string]: any }): Promise<{ headSeq: number; envelopes: any[]; refused: string[] }>;
 }
