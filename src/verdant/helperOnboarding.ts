@@ -355,6 +355,8 @@ export async function publishHelperJoinRequestToDropMailbox(params: {
     keys: params.helperKeys,
     payloadKind: 'catalog-pin',
     destinationKeyId: params.invite.ownerPrismId,
+    // VerdantUI keeps a mailbox head only when the envelope names the mailbox it was read from.
+    publishedMailbox: params.invite.joinDropIpnsName,
     relayPayload: {
       type: HELPER_JOIN_REQUEST_SCHEMA,
       helperJoinRequest: params.joinRequest,

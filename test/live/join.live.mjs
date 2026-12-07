@@ -21,10 +21,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms, step = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(step); } return null; };
 const hex = (b) => Buffer.from(b).toString('hex');
 
-let url = process.env.LIVE_URL, server;
-if (!url) {
+let server;
+{
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
   server = createServer(async (req, res) => {
+    if (req.url === '/oracle.mjs') {
+      res.setHeader('content-type', 'text/javascript');
+      return res.end(await readFile(fileURLToPath(new URL('../../src/verdant/selfTest/verdantui-oracle.mjs', import.meta.url))));
+    }
     const path = decodeURIComponent(req.url.split('?')[0]).replace(/^\/verdant-x/, '');
     try {
       const file = !extname(path) || path.endsWith('/') ? 'index.html' : path;
@@ -33,8 +37,9 @@ if (!url) {
     } catch { res.statusCode = 404; res.end(); }
   });
   await new Promise((r) => server.listen(0, r));
-  url = `http://localhost:${server.address().port}/verdant-x/`;
 }
+const local = `http://localhost:${server.address().port}`;
+const url = process.env.LIVE_URL || `${local}/verdant-x/`;
 
 const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
 const privJ = await crypto.subtle.exportKey('jwk', kp.privateKey), pubJ = await crypto.subtle.exportKey('jwk', kp.publicKey);
@@ -68,6 +73,15 @@ const page = await (await browser.newContext()).newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 const body = async () => (await page.innerText('body')).replace(/\s+/g, ' ');
+// VerdantUI's own poll loop (its mailbox client, durable head), in a browser page of its own.
+const reader = await (await browser.newContext()).newPage();
+await reader.goto(`${local}/verdant-x/`);
+const vuiPoll = (name) => reader.evaluate(async (n) => {
+  const O = await import('/oracle.mjs');
+  window.vuiMailbox ??= new O.VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev' });
+  const r = await window.vuiMailbox.pollPeerMailbox(n, { beforeMarkVerified: async () => {} });
+  return { ids: r.envelopes.map((e) => e.id), requestIds: r.envelopes.map((e) => e.payload?.relayPayload?.helperJoinRequest?.requestId).filter(Boolean), refused: r.refused };
+}, name);
 try {
   await page.goto(url);
   check('release build has no self-test control', (await page.locator('#verdant-self-test-run').count()) === 0);
@@ -80,6 +94,9 @@ try {
   const jr = drop.env.payload.relayPayload.helperJoinRequest;
   const jv = await O.verifyHelperJoinRequest({ request: jr, activeInvite: inv.record, revokedPrismIds: new Set() });
   check('join request verifies with VerdantUI', jv.ok, jv.reason ?? '');
+  let lastRefused = [];
+  const seen = await until(async () => { const r = await vuiPoll(inv.payload.card.joinDropIpnsName); lastRefused = r.refused; return r.requestIds.includes(jr.requestId); }, 120000, 10000);
+  check('VerdantUI\'s poll loop picks up the join request', Boolean(seen), lastRefused.join(' | '));
   const prof = await until(() => readEnv(jr.helperIpnsMailbox), 60000);
   check('helper profile is readable from the real router', Boolean(prof));
   if (!prof) throw new Error('no profile');
@@ -107,6 +124,8 @@ try {
   check('helper replies over the real router', Boolean(reply));
   if (reply) {
     check('reply envelope/2 verifies with VerdantUI', (await O.verifyEnvelopeV2(reply.env)).ok);
+    const replySeen = await until(async () => { const r = await vuiPoll(jr.helperIpnsMailbox); lastRefused = r.refused; return r.ids.includes(reply.env.id); }, 120000, 10000);
+    check('VerdantUI\'s poll loop picks up the reply', Boolean(replySeen), lastRefused.join(' | '));
     const inner = await O.openChatPayload({ sealed: reply.env.payload.relayPayload.sealedChat, recipientPrismIds: [ownerId.prismId], hpkePrivateJwk: hpkeJwk });
     check('owner decrypts the signed reply', Boolean(inner?.event?.body?.includes(ev.id)) && Boolean(inner?.event?.signatureHex));
   }

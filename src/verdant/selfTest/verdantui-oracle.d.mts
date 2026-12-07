@@ -16,3 +16,7 @@ export function sealChatPayload(args: any): Promise<any>;
 export function verifyAndDecodeIpnsV2Record(name: string, bytes: Uint8Array): Promise<any>;
 export function verifyEnvelopeV2(env: any): Promise<{ ok: boolean; reason?: string }>;
 export function verifyHelperJoinRequest(args: any): Promise<{ ok: boolean; reason?: string }>;
+export class VerdantIpnsMailboxClient {
+  constructor(opts?: { routingUrl?: string; fetchImpl?: typeof fetch; [k: string]: any });
+  pollPeerMailbox(name: string, opts?: { headOnly?: boolean; beforeMarkVerified?: (env: any) => Promise<void>; [k: string]: any }): Promise<{ headSeq: number; envelopes: any[]; refused: string[] }>;
+}

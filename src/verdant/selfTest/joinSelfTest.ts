@@ -116,6 +116,19 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
     check('join request verifies with VerdantUI', jv.ok, jv.reason ?? '');
     const bound = (await sha256Hex(JSON.stringify({ x: joinReq.helperPublicKeyJwk.x, y: joinReq.helperPublicKeyJwk.y }))).slice(0, 8);
     check('helper Prism ID binds its P-256 key', joinReq.helperPrismId.endsWith(bound));
+    // Read it the way VerdantUI's own poll loop does (durable mailbox head, its own client).
+    const loopbackFetch = (async (input: RequestInfo | URL) => {
+      const m = ROUTER_GET.exec(String(input));
+      const rec = m ? store.get(decodeURIComponent(m[1])) : undefined;
+      return rec
+        ? new Response(rec.slice().buffer, { status: 200, headers: { 'content-type': 'application/vnd.ipfs.ipns-record' } })
+        : new Response('not found', { status: 404 });
+    }) as typeof fetch;
+    const ownerMailbox = new O.VerdantIpnsMailboxClient({ routingUrl: 'https://delegated-ipfs.dev', fetchImpl: loopbackFetch });
+    const ownerPoll = (name: string) => ownerMailbox.pollPeerMailbox(name, { beforeMarkVerified: async () => {} });
+    const dropRead = await ownerPoll(invite.payload.card.joinDropIpnsName);
+    const dropReq = dropRead.envelopes[0]?.payload?.relayPayload?.helperJoinRequest;
+    check('VerdantUI\'s poll loop reads the join request from the drop', Boolean(dropReq) && dropReq.requestId === joinReq.requestId, dropRead.refused.join(' | '));
     const helperPuts = () => puts.filter((p) => p.name === joinReq.helperIpnsMailbox);
     const profPut = helperPuts()[0];
     check('helper announces its profile on its own mailbox', Boolean(profPut));
@@ -179,6 +192,8 @@ export async function runJoinSelfTest(onCheck?: (c: SelfTestCheck) => void): Pro
       const replyEnv = JSON.parse(td.decode(reply.embedded));
       check('reply envelope/2 verifies with VerdantUI', (await O.verifyEnvelopeV2(replyEnv)).ok);
       const inner = await O.openChatPayload({ sealed: replyEnv.payload.relayPayload.sealedChat, recipientPrismIds: [ownerId.prismId], hpkePrivateJwk: ownerHpkeJwk });
+      const replyRead = await ownerPoll(joinReq.helperIpnsMailbox);
+      check('VerdantUI\'s poll loop reads the reply from the helper mailbox', replyRead.envelopes.some((e) => e.id === replyEnv.id), replyRead.refused.join(' | '));
       check('owner decrypts the reply and its signature is present', Boolean(inner?.event?.body?.includes(msg.id)) && Boolean(inner?.event?.signatureHex));
     }
 

@@ -605,12 +605,14 @@ export function buildSignedVerdantEnvelope2(params: {
   };
   prev?: VerdantEnvelope2Prev;
   issuedAt?: string;
+  /** The mailbox the envelope is published under, when it is not the signer's own (an invite drop). */
+  publishedMailbox?: string;
 }): VerdantEnvelope2 {
   const issuedAt = params.issuedAt ?? new Date().toISOString();
   const nonceHex = bytesToHex(randomBytes(16));
 
   const payload: VerdantEnvelope2['payload'] = {
-    ipnsMailbox: params.keys.ipnsMailbox,
+    ipnsMailbox: params.publishedMailbox ?? params.keys.ipnsMailbox,
   };
   if (params.prev) payload.prev = params.prev;
   if (params.relayPayloadRef) {

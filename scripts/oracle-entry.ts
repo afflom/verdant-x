@@ -6,3 +6,4 @@ export { createEd25519IpnsKeypair, createSignedIpnsV2Record, verifyAndDecodeIpns
 export { sealChatPayload, openChatPayload } from '@verdantui/src/engine/verdantEncryptedChat';
 export * as PushEngine from '@verdantui/src/generated/studio/push-engine.mjs';
 export { blake3, jcs } from '@verdantui/src/generated/studio/history-envelope.mjs';
+export { VerdantIpnsMailboxClient } from '@verdantui/src/engine/verdantIpnsMailbox';
